@@ -16,7 +16,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@local/dsh-calendar',
+  id: 'dsh-zack-todocalendar',
   factory(require) {
     const React = require('react')
     const h = React.createElement
