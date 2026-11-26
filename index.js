@@ -137,9 +137,10 @@ function text(value, limit = 200) {
   return typeof value === 'string' ? value.trim().slice(0, limit) : ''
 }
 
-/** Durable document path; `DSH_CALENDAR_FILE` overrides it for tests. */
+/** Durable document path; DSH_HOME selects the host data dir, DSH_CALENDAR_FILE overrides both. */
 function documentPath() {
-  return process.env.DSH_CALENDAR_FILE ?? join(homedir(), '.dsh', 'calendar', 'calendar.json')
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return process.env.DSH_CALENDAR_FILE ?? join(home, 'calendar', 'calendar.json')
 }
 
 function emptyDocument() {

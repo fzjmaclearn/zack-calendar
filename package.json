@@ -4,6 +4,18 @@
   "private": true,
   "type": "module",
   "description": "Day, week, and month calendar over six fixed daily blocks, with goals and spaced review, for DeepSeek Harness.",
+  "keywords": ["dsh", "dsh-plugin", "calendar", "scheduling", "goals", "spaced-review"],
+  "author": "fzjmaclearn",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fzjmaclearn/zack-calendar.git"
+  },
+  "homepage": "https://github.com/fzjmaclearn/zack-calendar#readme",
+  "bugs": "https://github.com/fzjmaclearn/zack-calendar/issues",
+  "engines": {
+    "dsh": ">=0.2.0-0 <0.2.1-0 || >=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
