@@ -1,6 +1,6 @@
 {
   "name": "dsh-zack-todocalendar",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Day, week, and month calendar over six fixed daily blocks, with goals and spaced review, for DeepSeek Harness.",
   "keywords": ["dsh", "dsh-plugin", "calendar", "scheduling", "goals", "spaced-review"],
@@ -27,7 +27,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "screenshots"
   ],
   "dsh": {
     "bundle": {
