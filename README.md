@@ -6,10 +6,6 @@
 
 为 DeepSeek Harness（DSH）设计，MIT 开源，可以自由改造。
 
-![周视图](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E5%91%A8%E8%A7%86%E5%9B%BE.png)
-![任务看板](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E4%BB%BB%E5%8A%A1%E7%9C%8B%E6%9D%BF.png)
-![时间提示](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E6%97%B6%E9%97%B4%E6%8F%90%E7%A4%BA.png)
-
 ## 为什么是它
 
 大多数工具让你在「计划」和「执行」之间来回切：待办在一个 App，日历在另一个，目标写在第三处，最后哪边都没跟上。这个插件把三件事合成一个界面：
@@ -18,17 +14,18 @@
 - **目标拆解**：一个长期目标变成可推进的轮次、可回顾的时间线、可排进日程的具体动作。
 - **AI 协作**：AI 读得到你的日程和目标，但只能往空槽里排，动不了你自己安排好的事。
 
-![任务拆解](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E4%BB%BB%E5%8A%A1%E6%8B%86%E8%A7%A3.png)
-
 ## 日常：三种视图 × 六个时间块
 
 每天固定六个块——上午两块、下午两块、晚上两块，每块都有真实起止时间。这不是把一天切成六等份，而是按注意力的节奏切：上午放最难的事，午后用固定开始时间对抗低谷，晚上只安排一件轻一点的事，最后一块留给复盘。空档是设计的一部分，不是「剩下的时间」。
 
 - **日视图**：纵向时间轴，点空行输入就排进去；点开任意一块可以改时间、改类型、挂目标、写这块自己的记录。
 - **周视图**：六行 × 七天的网格，跨天拖动，空单元格点一下就跳到那天。
-- **月视图**：每天六个点，一眼看出哪些天排满、哪些天空着。
 
-![任务进度](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E4%BB%BB%E5%8A%A1%E8%BF%9B%E5%BA%A6.png)
+
+![周视图](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E5%91%A8%E8%A7%86%E5%9B%BE.png)![时间提示](https://raw.githubusercontent.com/fzjmaclearn/zack-calendar/main/screenshots/%E6%97%B6%E9%97%B4%E6%8F%90%E7%A4%BA.png)
+
+
+- **月视图**：每天六个点，一眼看出哪些天排满、哪些天空着。
 
 侧栏还有一个**倒计时窗**：不看日历也能看到「现在这块还剩多久」。它按块的起止时间推算，每秒只重渲染自己，不额外请求数据。
 
@@ -88,6 +85,7 @@
 - 面板按桌面宽度设计，窄窗口下右栏会挤到主区域。
 
 完整设计说明见 [docs/DETAIL.md](docs/DETAIL.md)。
+
 
 ## 许可
 
