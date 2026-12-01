@@ -3791,7 +3791,22 @@ window.__ModuleLoader__.load({
         // `-10` keeps it above the other footer actions (the Cordis panel badge
         // sits at the default 0) and next to the settings/account row, which is
         // the empty stretch this is meant to fill.
-        ctx.effect(() => slots.inject('sidebar', () => slots.register({
+        //
+        // Wait on the CHILD slot, never on its parent `sidebar`.
+        //
+        // A slot's children are declared as an atomic side effect of the entry
+        // that registers into the parent, and torn down again with it. On that
+        // cycle the CORE bumps and notifies each child's declaration epoch; the
+        // parent's own epoch does not change. `slots.inject` reconciles on the
+        // keyed slot's epoch, so a parent-keyed injection sees a stale epoch and
+        // never runs again — while the teardown has already dropped the child's
+        // entries. Net effect: the timer silently vanishes from the footer on
+        // the first ui-sidebar remount (plugin reload, HMR, a profile patch
+        // write) and only an app restart brings it back. Keying the injection to
+        // `sidebar.footer.action` makes it reconcile on the slot it registers
+        // into, so it comes back with that slot every time. This is the idiom
+        // the host's own Cordis footer action uses for this slot.
+        ctx.effect(() => slots.inject('sidebar.footer.action', () => slots.register({
           name: 'sidebar.footer.action',
           id: 'calendar-focus',
           order: -10,

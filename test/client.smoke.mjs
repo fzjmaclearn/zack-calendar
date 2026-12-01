@@ -110,9 +110,30 @@ function expand(node) {
 /* -------------------------------------------------------------- fake host */
 
 const registered = []
+/**
+ * Declaration-order guard. The real registry lets a plugin wait on a slot only
+ * after that slot is declared, and a slot's children exist only as long as the
+ * entry that declared them. Injecting a PARENT slot and registering into one of
+ * its children is therefore a real hazard: the child is torn down and re-declared
+ * with the parent, and `slots.inject` retires a callback permanently once it
+ * throws, so the registration vanishes until restart. The fake host below keeps
+ * the honest shape instead of swallowing the name: every `inject` records its
+ * key, and `register` attributes the entry to the slot that was being awaited.
+ */
+const declarations = new Set()
 const slots = {
-  inject(_name, fn) { fn() },
-  register(spec, component) { registered.push({ spec, component }) },
+  inject(name, fn) {
+    declarations.add(name)
+    const before = registered.length
+    fn()
+    for (const entry of registered.slice(before)) entry.awaited = name
+  },
+  register(spec, component) {
+    if (!declarations.has(spec.name)) {
+      throw new Error(`slot "${spec.name}" is not declared (a parent entry's children table must declare it)`)
+    }
+    registered.push({ spec, component })
+  },
 }
 const ctx = {
   get(name) { return name === 'slots' ? slots : undefined },
@@ -464,6 +485,14 @@ check('movement bar stays out of the rail',
 // The timer lives in the SIDEBAR, not in the calendar panel: it has to stay
 // visible while the user works anywhere else in the app.
 check('the timer is registered in the sidebar', sidebarTimer !== undefined)
+// Regression: the timer must wait on the child slot it registers into, never on
+// the parent `sidebar`. Children are declared and torn down with the parent entry,
+// and that teardown bumps the CHILD's declaration epoch while leaving the
+// parent's untouched — so a parent-keyed injection never reconciles and the card
+// stays gone from the footer until an app restart. That is exactly how it broke.
+check('the timer waits on the slot it registers into, not the parent',
+  registered.find(item => item.spec.name === 'sidebar.footer.action')?.awaited === 'sidebar.footer.action',
+  registered.find(item => item.spec.name === 'sidebar.footer.action')?.awaited)
 check('the calendar panel no longer carries the timer',
   findAll(tree, el => el.props?.className === 'dcal-side').length === 0)
 
