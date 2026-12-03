@@ -637,6 +637,82 @@ check('a goal can start with its progress written',
   bornWithProgress?.goal?.progress === '能连跑 8 公里' && bornWithProgress?.goal?.blockers === '膝盖外侧有点紧'
   && typeof bornWithProgress?.goal?.progressUpdatedAt === 'string', bornWithProgress?.goal)
 
+// Ideas are a third surface: many per goal, ordered by hand, each independently
+// "used up". They must not be confused with the timeline or the snapshots.
+const ideaOne = await tools.calendar_write.execute({
+  action: 'goal_idea', goal_id: progressId, text: '把抽屉做成左右两栏：左边现状，右边点子',
+})
+check('an idea is added to its own shelf', ideaOne?.idea?.text === '把抽屉做成左右两栏：左边现状，右边点子'
+  && ideaOne?.idea?.done === false && ideaOne?.idea?.source === 'ai', ideaOne?.idea)
+check('an idea does not become a timeline entry',
+  (ideaOne?.goal?.progressLog ?? []).length === 3, ideaOne?.goal?.progressLog)
+const ideaTwo = await tools.calendar_write.execute({
+  action: 'goal_idea', goal_id: progressId,
+  text: '## 点子：合并式输入\n\n- 一段话里写 **几件事**\n- 保存时按行拆开',
+})
+check('a new idea lands on top', (ideaTwo?.goal?.ideas ?? []).map(idea => idea.text).slice(0, 1)[0]
+  === '## 点子：合并式输入\n\n- 一段话里写 **几件事**\n- 保存时按行拆开', ideaTwo?.goal?.ideas)
+check('an idea keeps markdown verbatim',
+  (ideaTwo?.goal?.ideas ?? [])[0]?.text?.includes('**几件事**') && (ideaTwo?.goal?.ideas ?? [])[0]?.text?.includes('\n\n'),
+  ideaTwo?.goal?.ideas?.[0])
+const openIdeas = await tools.calendar_write.execute({ action: 'goal_idea', goal_id: progressId, text: '第三条点子' })
+check('open ideas are counted', openIdeas?.goal?.ideaOpen === 3, openIdeas?.goal?.ideaOpen)
+const usedUp = await tools.calendar_write.execute({
+  action: 'goal_idea_edit', goal_id: progressId, idea_id: ideaTwo.idea.id, done: true,
+})
+check('an idea can be marked used up', usedUp?.idea?.done === true
+  && usedUp?.goal?.ideaOpen === 2, usedUp?.goal?.ideaOpen)
+check('marking one used up keeps it on the shelf',
+  (usedUp?.goal?.ideas ?? []).some(idea => idea.id === ideaTwo.idea.id), usedUp?.goal?.ideas)
+const revived = await tools.calendar_write.execute({
+  action: 'goal_idea_edit', goal_id: progressId, idea_id: ideaTwo.idea.id, done: false,
+})
+check('a used-up idea can come back', revived?.idea?.done === false && revived?.goal?.ideaOpen === 3, revived?.goal?.ideaOpen)
+const rewrittenIdea = await tools.calendar_write.execute({
+  action: 'goal_idea_edit', goal_id: progressId, idea_id: ideaOne.idea.id, text: '改成上下两栏',
+})
+check('an idea can be reworded', rewrittenIdea?.idea?.text === '改成上下两栏'
+  && rewrittenIdea?.previous?.text === '把抽屉做成左右两栏：左边现状，右边点子', rewrittenIdea)
+const blankIdea = await tools.calendar_write.execute({
+  action: 'goal_idea_edit', goal_id: progressId, idea_id: ideaOne.idea.id, text: '   ',
+})
+check('an idea cannot be blanked',
+  blankIdea?.ok === false && blankIdea?.code === 'invalid_text', blankIdea)
+const movedIdea = await tools.calendar_write.execute({
+  action: 'goal_idea_edit', goal_id: progressId, idea_id: ideaOne.idea.id, order: 99,
+})
+check('an idea can be reordered', movedIdea?.idea?.order === 99, movedIdea?.idea)
+const noIdea = await tools.calendar_write.execute({ action: 'goal_idea', goal_id: progressId, text: ' ' })
+check('an empty idea is rejected',
+  noIdea?.ok === false && noIdea?.code === 'invalid_text', noIdea)
+const ghostIdea = await tools.calendar_write.execute({ action: 'goal_idea', goal_id: 'nope', text: 'x' })
+check('an idea needs a real goal',
+  ghostIdea?.ok === false && ghostIdea?.code === 'not_found', ghostIdea)
+const droppedIdea = await tools.calendar_write.execute({
+  action: 'goal_idea_delete', goal_id: progressId, idea_id: openIdeas.idea.id,
+})
+check('an idea can be deleted', droppedIdea?.ok === true
+  && (droppedIdea?.goal?.ideas ?? []).every(idea => idea.id !== openIdeas.idea.id), droppedIdea?.goal?.ideas)
+const ideasInRead = await tools.calendar_read.execute({ from: day, to: day })
+const readIdeas = (ideasInRead?.goals ?? []).find(goal => goal.id === progressId)
+check('read carries the ideas', (readIdeas?.ideas ?? []).length === 2
+  && readIdeas?.ideasTotal === 2, readIdeas?.ideas)
+check('read documents the idea rules',
+  typeof ideasInRead?.rules?.goalIdeas === 'string' && ideasInRead.rules.goalIdeas.includes('goal_idea'),
+  ideasInRead?.rules?.goalIdeas)
+// Hand-edited junk on the shelf must not break the panel either.
+const ideaFile = JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8'))
+ideaFile.goals.find(goal => goal.id === progressId).ideas = [
+  { text: '手改的一条点子' }, { text: '   ' }, 'junk', { text: '带状态的', done: 'yes', order: 'nope' },
+]
+await writeFile(process.env.DSH_CALENDAR_FILE, JSON.stringify(ideaFile))
+const healedIdeas = await tools.calendar_read.execute({ from: day, to: day })
+const healedIdeaGoal = (healedIdeas?.goals ?? []).find(goal => goal.id === progressId)
+check('hand-edited ideas are normalized',
+  (healedIdeaGoal?.ideas ?? []).length === 2
+  && healedIdeaGoal.ideas.every(idea => typeof idea.id === 'string' && typeof idea.at === 'string'
+    && Number.isFinite(idea.order) && idea.done === false), healedIdeaGoal?.ideas)
+
 // A hand-edited document must not break the panel here either.
 const handEditedGoal = JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8'))
 const target = handEditedGoal.goals.find(item => item.id === progressId)

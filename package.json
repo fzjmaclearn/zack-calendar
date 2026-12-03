@@ -1,9 +1,9 @@
 {
   "name": "dsh-zack-todocalendar",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Day, week, and month calendar over six fixed daily blocks, with goals and spaced review, for DeepSeek Harness.",
-  "keywords": ["dsh", "dsh-plugin", "calendar", "scheduling", "goals", "spaced-review"],
+  "description": "Day, week, and month calendar over six fixed daily blocks, with goals and a per-goal notebook (progress, blockers, ideas, timeline) in markdown, plus spaced review, for DeepSeek Harness.",
+  "keywords": ["dsh", "dsh-plugin", "calendar", "scheduling", "goals", "spaced-review", "markdown", "notes"],
   "author": "fzjmaclearn",
   "license": "MIT",
   "repository": {

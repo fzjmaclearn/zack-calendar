@@ -268,22 +268,32 @@ statePayload = () => ({
         { id: 'e2', at: noteAt, kind: 'blocker', text: '错误恢复没有清晰的边界', source: 'user' },
       ],
       lastProgress: { id: 'e2', at: noteAt, kind: 'blocker', text: '错误恢复没有清晰的边界', source: 'user' },
+      ideas: [
+        // Markdown on purpose: the shelf renders it in the reading state.
+        { id: 'i2', text: '## 画成两栏\n\n- 左：现状\n- 右：点子', done: false, order: -2, at: noteAt, source: 'user' },
+        { id: 'i1', text: '错误恢复先做成 panic 模式', done: false, order: -1, at: noteAt, source: 'user' },
+        { id: 'i0', text: '旧的：用 bison 生成', done: true, order: 0, at: noteAt, source: 'user' },
+      ],
+      ideaOpen: 2,
       groupId: 'box-projects', order: null,
     },
-    { id: 'g-practice', title: '练钢琴', kind: 'practice', progress: '', blockers: '', progressLog: [], groupId: null },
+    {
+      id: 'g-practice', title: '练钢琴', kind: 'practice', progress: '', blockers: '', progressLog: [],
+      ideas: [], ideaOpen: 0, groupId: null,
+    },
     {
       id: 'g-reading', title: '读《影响力》', kind: 'practice', progress: '', blockers: '', progressLog: [],
-      groupId: 'box-reading', order: null,
+      ideas: [], ideaOpen: 0, groupId: 'box-reading', order: null,
     },
     // Two goals in the same box that differ only in recency: the sort rule has to
     // lift the active one above the stale one regardless of document order.
     {
       id: 'g-stale', title: '很久没动的目标', kind: 'practice', progress: '', blockers: '', progressLog: [],
-      groupId: 'box-projects', order: 0,
+      ideas: [], ideaOpen: 0, groupId: 'box-projects', order: 0,
     },
     {
       id: 'g-live', title: '今日活跃的目标', kind: 'practice', progress: '', blockers: '', progressLog: [],
-      groupId: 'box-projects', order: 9,
+      ideas: [], ideaOpen: 0, groupId: 'box-projects', order: 9,
     },
   ],
   goalGroups: [
@@ -913,28 +923,147 @@ const goalPost = calls.filter(call => call.method === 'POST')
 check('goal creation posts a plain payload', goalPost?.title === '练钢琴' && goalPost?.goal_kind === 'practice',
   goalPost)
 
-// The goal page: two snapshots you overwrite and one dated timeline you append
-// to. The card keeps one line of it at rest, so the drawer is never required.
+// The goal page is a notebook now: 现状 (two snapshots), 点子 (a shelf you can
+// reorder and mark used up), and 时间线 (dated, append-only). The card keeps one
+// line of it at rest, so the drawer is never required.
 check('a goal card peeks at its progress', textOf(tree).includes('词法分析写完，卡在错误恢复'),
   textOf(tree).slice(-200))
 check('a goal card calls out the blocker', textOf(tree).includes('卡点')
   && textOf(tree).includes('递归下降遇到非法 token 会吐栈'), textOf(tree).slice(-200))
-const progressButtons = findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '进度')
-check('every visible goal offers its progress page', progressButtons.length === 4, progressButtons.length)
+check('a goal card counts the ideas worth keeping', textOf(tree).includes('2 个还没用掉'),
+  textOf(tree).slice(-200))
+const notebookButtons = findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '笔记本')
+check('every visible goal offers its notebook', notebookButtons.length === 4, notebookButtons.length)
 // Open the work goal's page specifically: folding decides which cards are on
 // screen, so indexing into this list would make the check depend on box state.
-findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '进度')[0]
+findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '笔记本')[0]
   .props.onClick()
 await settle()
-check('the progress drawer opens', findAll(tree, el => String(el.props?.className ?? '').includes('dcal-goaldrawer')).length === 1)
+check('the notebook drawer opens', findAll(tree, el => String(el.props?.className ?? '').includes('dcal-goaldrawer')).length === 1)
 check('the drawer names the goal', textOf(findAll(tree, el => String(el.props?.className ?? '').includes('dcal-goaldrawer'))[0])
   .includes('把解析器做完'))
+// The notebook labels its four sections, so 进度 / 卡点 / 点子 / 时间线 never blur.
+const sectionHeads = findAll(tree, el => el.props?.className === 'dcal-sechead').map(el => textOf(el))
+check('the notebook names its sections',
+  sectionHeads.some(text => text.includes('现状'))
+  && sectionHeads.some(text => text.includes('点子'))
+  && sectionHeads.some(text => text.includes('时间线')), sectionHeads)
+check('the snapshot sections promise to overwrite', textOf(tree).includes('覆盖写'),
+  textOf(tree).slice(0, 400))
+check('the idea section says it is separate from the timeline', textOf(tree).includes('不会混进时间线'))
+check('the timeline says it only appends', textOf(tree).includes('只追加'))
+
+// Reading state: the snapshots are rendered, not textareas, until clicked.
+const snapshotText = findAll(tree, el => el.props?.className === 'dcal-md')
+check('the progress snapshot renders at rest', textOf(tree).includes('词法分析写完，卡在错误恢复'))
+check('the blocker snapshot renders at rest', textOf(tree).includes('递归下降遇到非法 token 会吐栈'))
+const progressRead = findAll(tree, el => el.props?.['aria-label'] === '当前进度，点一下编辑')[0]
+check('the progress snapshot is click-to-edit', progressRead !== undefined)
+progressRead.props.onClick()
+await settle()
 const snapshotField = findAll(tree, el => el.props?.['aria-label'] === '当前进度')[0]
-check('the drawer edits the progress snapshot',
+check('clicking the snapshot opens the exact raw text',
   snapshotField !== undefined && snapshotField.props.value === '词法分析写完，卡在错误恢复', snapshotField?.props?.value)
-const blockerField = findAll(tree, el => el.props?.['aria-label'] === '当前卡点')[0]
-check('the drawer edits the blocker snapshot',
-  blockerField !== undefined && blockerField.props.value === '递归下降遇到非法 token 会吐栈', blockerField?.props?.value)
+findAll(tree, el => el.props?.['aria-label'] === '取消这次编辑')[0].props.onClick()
+await settle()
+
+// Markdown is rendered in the reading state, and the stored text survives intact.
+const headings = findAll(tree, el => el.props?.className === 'dcal-mdh')
+check('markdown headings render as headings', headings.length === 1
+  && textOf(headings[0]) === '画成两栏', headings.map(textOf))
+check('markdown list items render as list items',
+  findAll(tree, el => el.props?.className === 'dcal-mdlist').length === 1
+  && findAll(tree, el => el.props?.className === 'dcal-mdlist')[0].props.children.length === 2)
+check('the idea keeps its first line as a heading, not raw hashes',
+  !textOf(tree).includes('## 画成两栏'), textOf(tree).slice(0, 300))
+
+// Ideas are their own shelf: no progress / blocker entries appear among them.
+const ideaRows = findAll(tree, el => String(el.props?.className ?? '') === 'dcal-idea')
+check('ideas render as their own rows', ideaRows.length === 2, ideaRows.length)
+check('a used-up idea is folded away by default', textOf(tree).includes('看已用掉的 1 个'))
+check('the idea shelf says how many are live', textOf(tree).includes('2 个还没用掉'))
+const usedToggle = findAll(tree, el => el.props?.className === 'dcal-ideasmore')[0]
+usedToggle.props.onClick()
+await settle()
+check('the used-up ideas can be shown', findAll(tree, el => String(el.props?.className ?? '') === 'dcal-idea').length === 3)
+
+// A new idea is one button, and it posts to its own action, never to the timeline.
+findAll(tree, el => el.props?.['aria-label'] === '加一个点子')[0].props.onClick()
+await settle()
+const ideaField = findAll(tree, el => el.props?.['aria-label'] === '新点子')[0]
+check('the idea composer opens', ideaField !== undefined)
+ideaField.props.onChange({ target: { value: '在卡片上直接加一个「＋点子」' } })
+await settle()
+findAll(tree, el => el.props?.children === '存下')[0].props.onClick()
+await settle()
+check('adding an idea posts goal_idea, not goal_progress', calls.some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_idea' && payload.goal_id === 'g-work'
+    && payload.text === '在卡片上直接加一个「＋点子」'
+}), calls.slice(-1).map(call => call.body))
+check('adding an idea confirms inside the drawer', textOf(tree).includes('点子存下了'))
+check('adding an idea does not touch the snapshots', !calls.some(call => call.method === 'POST'
+  && JSON.parse(call.body).action === 'goal_update' && JSON.parse(call.body).progress !== undefined
+  && JSON.parse(call.body).progress === '在卡片上直接加一个「＋点子」'))
+
+// An idea can be marked used up, edited, reordered and deleted — all its own calls.
+findAll(tree, el => el.props?.['aria-label'] === '把这个点子标成已用掉')[0].props.onClick()
+await settle()
+check('marking an idea used up posts goal_idea_edit with done', calls.some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_idea_edit' && payload.done === true
+    && (payload.idea_id === 'i1' || payload.idea_id === 'i2')
+}), calls.slice(-1).map(call => call.body))
+check('marking an idea used up is undoable', textOf(tree).includes('标成已用掉了') && textOf(tree).includes('撤销'))
+
+const editIdea = findAll(tree, el => el.props?.['aria-label'] === '改这个点子的内容')[0]
+editIdea.props.onClick()
+await settle()
+const ideaEditField = findAll(tree, el => el.props?.['aria-label'] === '改这个点子')[0]
+check('an idea edit prefills the raw markdown',
+  ideaEditField !== undefined && String(ideaEditField.props.value).includes('## 画成两栏'), ideaEditField?.props?.value)
+ideaEditField.props.onChange({ target: { value: '## 画成两栏\n\n- 左：现状，右边：点子' } })
+await settle()
+findAll(tree, el => el.props?.['aria-label'] === '保存这个点子')[0].props.onClick()
+await settle()
+check('editing an idea posts its own action', calls.some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_idea_edit' && payload.text === '## 画成两栏\n\n- 左：现状，右边：点子'
+}), calls.slice(-1).map(call => call.body))
+check('editing an idea is undoable', textOf(tree).includes('点子改好了'))
+
+const ideaDelete = findAll(tree, el => el.props?.['aria-label'] === '删掉这个点子')[0]
+check('an idea can be deleted', ideaDelete !== undefined)
+// A shelf is rearranged by hand, but a mouse is not the only way in: the row
+// carries ↑ / ↓ buttons that write the same midpoint order the drag does.
+const movedUp = findAll(tree, el => el.props?.['aria-label'] === '把这个点子上移')[0]
+const movedDown = findAll(tree, el => el.props?.['aria-label'] === '把这个点子下移')[0]
+check('an idea offers keyboard reordering', movedUp !== undefined && movedDown !== undefined)
+check('the first idea cannot move up', movedUp?.props?.disabled === true, movedUp?.props)
+const postsBeforeIdeaMove = calls.filter(call => call.method === 'POST').length
+movedDown.props.onClick()
+await settle()
+check('reordering an idea posts an order',
+  calls.slice(postsBeforeIdeaMove).some(call => call.method === 'POST'
+    && JSON.parse(call.body).action === 'goal_idea_edit'
+    && typeof JSON.parse(call.body).order === 'number'),
+  calls.slice(postsBeforeIdeaMove).map(call => call.body))
+// The delete control must be visible without hovering: a shelf of ten identical
+// rows gives no other clue that a row can be removed.
+check('the idea delete control is styled visible (not hover-only)',
+  /\.dcal-ideaops \.dcal-recorddel[^}]*opacity:\.6/.test(source) || !/\.dcal-ideaops \.dcal-recorddel/.test(source),
+  'idea ops CSS')
+check('the idea surface has a focus ring',
+  /\.dcal-ideabody:focus-visible/.test(source) && /\.dcal-note2body:focus-visible/.test(source))
+ideaDelete.props.onClick()
+await settle()
+check('deleting an idea posts goal_idea_delete', calls.some(call => call.method === 'POST'
+  && JSON.parse(call.body).action === 'goal_idea_delete'), calls.slice(-1).map(call => call.body))
+check('a deleted idea is undoable', textOf(tree).includes('已删掉这个点子'))
+
 check('the timeline shows its entries', textOf(tree).includes('词法分析器跑通了')
   && textOf(tree).includes('错误恢复没有清晰的边界'))
 // Older entries of the dropped "note" kind still render with a real label
@@ -950,6 +1079,8 @@ check('the timeline badges a blocker entry',
 // blocker is possible without touching the progress line.
 const saveSnapshot = findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '保存现状')[0]
 check('saving is disabled until something changed', saveSnapshot?.props?.disabled === true, saveSnapshot?.props)
+findAll(tree, el => el.props?.['aria-label'] === '当前进度，点一下编辑')[0].props.onClick()
+await settle()
 findAll(tree, el => el.props?.['aria-label'] === '当前进度')[0]
   .props.onChange({ target: { value: '词法和语法都通了，开始写错误恢复' } })
 await settle()
@@ -1044,16 +1175,17 @@ check('undo restores the entry at its original time and kind', calls.some(call =
 }), calls.slice(-1).map(call => call.body))
 
 const closeProgress = findAll(tree, el => el.props?.['aria-label'] === '关闭目标进度')[0]
-check('the progress drawer can be closed', closeProgress !== undefined)
+check('the notebook drawer can be closed', closeProgress !== undefined)
 
 // Closing must not cost a half-written snapshot: it is saved first, the same
 // promise the block editor keeps for a pending record.
 const beforeClose = calls.filter(call => call.method === 'POST').length
+findAll(tree, el => el.props?.['aria-label'] === '当前进度，点一下编辑')[0].props.onClick()
+await settle()
 findAll(tree, el => el.props?.['aria-label'] === '当前进度')[0]
   .props.onChange({ target: { value: '关闭前没点的这一句也要存下' } })
 await settle()
-// Re-read the control: this runtime snapshots elements, and the handler must be
-// the one from the render that knows the snapshot is now dirty.
+// Close while the field is still open: the drawer must commit it on the way out.
 findAll(tree, el => el.props?.['aria-label'] === '关闭目标进度')[0].props.onClick()
 await settle()
 check('closing a dirty snapshot saves it first', calls.slice(beforeClose).some(call => {
@@ -1065,9 +1197,25 @@ check('closing the drawer leaves the goal list',
   findAll(tree, el => String(el.props?.className ?? '').includes('dcal-goaldrawer')).length === 0
   && findAll(tree, el => el.props?.className === 'dcal-goalcard').length === 4)
 
+// The close button promises "没保存的文字会先存下来", and a half-typed timeline
+// line is unsaved text too: it must land before the drawer goes away.
+findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '笔记本')[0].props.onClick()
+await settle()
+const postsBeforeTimelineClose = calls.filter(call => call.method === 'POST').length
+findAll(tree, el => el.props?.['aria-label'] === '记一条进展')[0]
+  .props.onChange({ target: { value: '关抽屉前顺手记的这句' } })
+await settle()
+findAll(tree, el => el.props?.['aria-label'] === '关闭目标进度')[0].props.onClick()
+await settle()
+check('closing commits a half-typed timeline line', calls.slice(postsBeforeTimelineClose).some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_progress' && payload.text === '关抽屉前顺手记的这句'
+}), calls.slice(postsBeforeTimelineClose).map(call => call.body))
+
 // Feedback for the goal page must live inside the drawer: the page-level notice
 // renders under the drawer's mask, where a failed save would be invisible.
-findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '进度')[0].props.onClick()
+findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '笔记本')[0].props.onClick()
 await settle()
 check('the goal page renders its own status strip',
   findAll(tree, el => el.props?.className === 'dcal-goalstatus').length === 1,
@@ -1241,6 +1389,18 @@ await settle()
 check('the card menu lists the other boxes', textOf(tree).includes('移到「读书阅读」'), textOf(tree).slice(-200))
 check('the card menu keeps archive out of the card face',
   findAll(tree, el => el.props?.className === 'dcal-menuitem' && el.props?.children === '归档').length === 1)
+
+// Catching a thought is the shortcut: one menu entry opens the notebook with the
+// composer already focused, so no second click stands between idea and shelf.
+const quickIdea = findAll(tree, el => el.props?.className === 'dcal-menuitem' && el.props?.children === '记一个点子')[0]
+check('the card menu offers a direct idea entry', quickIdea !== undefined)
+quickIdea.props.onClick({ stopPropagation() {} })
+await settle()
+check('the quick entry opens the idea composer straight away',
+  findAll(tree, el => el.props?.['aria-label'] === '新点子').length === 1,
+  findAll(tree, el => el.props?.['aria-label']).map(el => el.props['aria-label']).slice(0, 12))
+findAll(tree, el => el.props?.['aria-label'] === '关闭目标进度')[0].props.onClick()
+await settle()
 
 // The ＋ menu is the only creation affordance in the header.
 check('the header has exactly one creation control',

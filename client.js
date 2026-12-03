@@ -40,6 +40,8 @@ window.__ModuleLoader__.load({
     const KIND_MAP = new Map(KINDS.map(([id, label, color]) => [id, { label, color }]))
     const PERIOD_LABEL = new Map(PERIODS)
     const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+    /** Mirrors the Host's idea cap, so the panel can warn before it bites. */
+    const IDEA_CAP = 80
     /** Mirrors the Host defaults; the live state carries the authoritative copy. */
     const WINDOWS = {
       'morning:0': ['09:00', '10:30'],
@@ -130,7 +132,9 @@ window.__ModuleLoader__.load({
 .dcal-iconbtn:hover{background:var(--dcal-hover);color:var(--dsw-alias-label-primary)}
 .dcal-iconbtn:focus-visible,.dcal-btn:focus-visible,.dcal-tab:focus-visible,.dcal-empty:focus-visible,
 .dcal-block:focus-visible,.dcal-noteitem:focus-visible,.dcal-slotbtn:focus-visible,.dcal-kindbtn:focus-visible,
-.dcal-recorddel:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dcal-recorddel:focus-visible,.dcal-note2body:focus-visible,.dcal-note2empty:focus-visible,
+.dcal-ideabody:focus-visible,.dcal-ideasmore:focus-visible,.dcal-ideacheck:focus-visible,
+.dcal-recordeditbtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dcal-date{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);font-size:12px;white-space:nowrap}
 .dcal-spacer{flex:1}
 .dcal-ghost{border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);
@@ -398,29 +402,126 @@ window.__ModuleLoader__.load({
 .dcal-noteitem:hover .dcal-notedel,.dcal-notedel:focus-visible{opacity:1}
 .dcal-notedel:hover{color:var(--dsw-alias-state-error-primary)}
 
-/* goal progress -- a page you keep about one goal, not a count of blocks */
-.dcal-goalpage{display:flex;flex-direction:column;gap:9px}
+/* goal notebook -- one page per goal: where it stands, what is stuck, the ideas
+   that have not been used up yet, and the timeline of how it got here. */
+.dcal-goalpage{display:flex;flex-direction:column;gap:15px}
 /* The goal page can be opened while 更多 is still up, so it stacks above it. */
 .dcal-goalmask{z-index:42}
-.dcal-goaldrawer{width:380px;z-index:43}
+/* Wider than the plain drawer: the notebook shows two snapshots side by side and
+   renders markdown, which reads badly in a 340px column. */
+.dcal-goaldrawer{width:min(560px, 94vw);z-index:43}
 /* Feedback for the goal page lives INSIDE the drawer: the page-level notice sits
    under the mask, so a save that failed there would look like nothing happened. */
-.dcal-goalstatus{display:flex;align-items:center;gap:8px;border-radius:7px;padding:6px 9px;font-size:11.5px;
-  border:1px solid var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary);
-  background:var(--dsw-alias-bg-layer-2)}
+/* Sticky: the drawer scrolls, so a confirmation raised by an action at the
+   bottom of the timeline would otherwise appear above the fold. */
+.dcal-goalstatus{position:sticky;top:-16px;z-index:2;display:flex;align-items:center;gap:8px;border-radius:7px;
+  padding:6px 9px;font-size:11.5px;border:1px solid var(--dsw-alias-state-success-primary);
+  color:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-bg-overlay);
+  box-shadow:0 2px 8px rgba(0,0,0,.08)}
 .dcal-goalstatus[data-error="true"]{border-color:var(--dsw-alias-state-error-primary);
   color:var(--dsw-alias-state-error-primary)}
 .dcal-goalstatus span{flex:1;min-width:0;word-break:break-word}
-.dcal-snap{display:flex;flex-direction:column;gap:4px}
-.dcal-snaplabel{display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.04em;
+
+/* A section of the notebook: one heading, one promise about what it holds. The
+   heading is what keeps 进度 / 卡点 / 点子 / 时间线 from being one soup. */
+.dcal-sec{display:flex;flex-direction:column;gap:8px;min-width:0}
+.dcal-sechead{display:flex;align-items:center;gap:8px;padding-bottom:5px;
+  border-bottom:1px solid var(--dsw-alias-border-l1);font-size:10.5px;color:var(--dsw-alias-label-secondary);
+  letter-spacing:.03em;flex-wrap:wrap}
+.dcal-sechead b{font-weight:600;font-size:11.5px;color:var(--dsw-alias-label-primary);letter-spacing:.02em}
+.dcal-sechead span{font-variant-numeric:tabular-nums}
+.dcal-sechead em{font-style:normal;font-size:10px;color:var(--dsw-alias-label-secondary);opacity:.85}
+
+/* Two snapshots side by side: they are both "now", so they share a row and the
+   page does not spend its first screen on two tall boxes. */
+.dcal-snaps{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;align-items:start}
+.dcal-note2{display:flex;flex-direction:column;gap:5px;min-width:0;padding:8px 10px;border-radius:8px;
+  border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.dcal-note2[data-tone="blocker"]{border-color:var(--dsw-alias-border-l1)}
+.dcal-note2[data-tone="blocker"][data-blocked="true"]{border-color:var(--dsw-alias-state-warn-primary)}
+.dcal-note2head{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.03em;
+  color:var(--dsw-alias-label-secondary);min-width:0}
+.dcal-note2head b{font-weight:600;font-size:11.5px;color:var(--dsw-alias-label-primary);letter-spacing:.02em;flex:none}
+.dcal-note2head span{font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcal-note2head i{font-style:normal;font-weight:600;color:var(--dsw-alias-state-warn-primary);font-size:10.5px}
+.dcal-note2body{border-radius:6px;cursor:text;min-width:0}
+.dcal-note2body:hover{background:var(--dcal-hover)}
+.dcal-note2empty{padding:3px 2px;font-size:11.5px;line-height:1.55;color:var(--dsw-alias-label-secondary);cursor:text}
+.dcal-note2empty:hover{color:var(--dsw-alias-label-primary)}.dcal-note2edit{display:flex;flex-direction:column;gap:6px}
+.dcal-notearea{width:100%;box-sizing:border-box;min-height:92px;resize:vertical;display:block;
+  background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;
+  color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.6;padding:7px 9px;font-family:inherit}
+.dcal-notearea:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
+.dcal-notearea[data-compact="true"]{min-height:52px}
+
+/* ideas: a shelf you rearrange, not a log you read top to bottom */
+.dcal-ideas{display:flex;flex-direction:column;gap:5px;max-height:330px;overflow:auto;padding-right:2px}
+.dcal-idea{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;border-radius:8px;min-width:0;
+  border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.dcal-idea:hover{background:var(--dcal-hover)}
+.dcal-idea[data-over="true"]{border-color:var(--dsw-alias-brand-primary);box-shadow:inset 0 2px 0 var(--dsw-alias-brand-primary)}
+.dcal-idea[data-done="true"]{border-style:dashed}
+.dcal-idea[data-done="true"] .dcal-ideabody{color:var(--dsw-alias-label-secondary)}
+/* The grip is the ONLY draggable part: making the whole row draggable would
+   turn "select some text" into "reorder the shelf". */
+.dcal-ideagrip{flex:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:grab;
+  font-size:11px;line-height:1;padding:3px 1px;margin-top:2px;letter-spacing:-1px;opacity:.55;
+  width:12px;min-height:24px;display:flex;align-items:center;justify-content:center}
+.dcal-ideagrip:hover{opacity:1;color:var(--dsw-alias-label-primary)}
+.dcal-idea[data-done="true"] .dcal-ideagrip{visibility:hidden}
+.dcal-ideabody{flex:1;min-width:0;font-size:12.5px;line-height:1.6;cursor:text;border-radius:5px}
+.dcal-ideabody:hover{background:var(--dcal-hover)}
+.dcal-ideacheck{flex:none;width:26px;height:26px;border-radius:999px;border:1.5px solid var(--dsw-alias-border-l2);
+  background:transparent;color:transparent;font-size:11px;line-height:1;padding:0;cursor:pointer;margin-top:-1px;
+  display:flex;align-items:center;justify-content:center}
+.dcal-ideacheck:hover{border-color:var(--dsw-alias-state-success-primary)}
+.dcal-ideacheck[data-on="true"]{border-color:var(--dsw-alias-state-success-primary);
+  color:var(--dsw-alias-state-success-primary)}
+.dcal-ideaops{display:flex;align-items:center;gap:2px;flex:none;margin-left:auto;margin-top:3px}
+.dcal-ideatime{font-size:10.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;
+  white-space:nowrap;padding-right:2px}
+/* The delete/move controls belong to the idea row, not to a block record, so they
+   need their own always-visible treatment: a hover-only × would be unfindable on
+   a shelf where every row is the same shape. */
+.dcal-ideaops .dcal-recorddel,.dcal-ideaops .dcal-ideamove{opacity:.6;width:22px;min-height:22px;font-size:12px}
+.dcal-ideaops .dcal-recorddel:hover{opacity:1}
+.dcal-ideamove{border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;
+  line-height:1;padding:2px 1px;border-radius:4px;font-size:10px}
+.dcal-ideamove:hover:not(:disabled){color:var(--dsw-alias-brand-primary);opacity:1}
+.dcal-ideamove:disabled{opacity:.22;cursor:default}
+.dcal-ideaedit{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.dcal-ideaused{display:flex;flex-direction:column;gap:5px}
+.dcal-ideasmore{align-self:flex-start;border:0;background:transparent;color:var(--dsw-alias-label-secondary);
+  font-size:10.5px;padding:2px 0;cursor:pointer;min-height:24px;letter-spacing:.02em}
+.dcal-ideasmore:hover{color:var(--dsw-alias-label-primary)}
+.dcal-ideaempty{font-size:10.5px;line-height:1.55;color:var(--dsw-alias-label-secondary);
+  border:1px dashed var(--dsw-alias-border-l1);border-radius:7px;padding:9px 10px}
+
+/* markdown, rendered for reading only -- the stored text is never rewritten */
+.dcal-md{font-size:12.5px;line-height:1.62;min-width:0;word-break:break-word}
+.dcal-md > :first-child{margin-top:0}
+.dcal-md > :last-child{margin-bottom:0}
+.dcal-mdp{margin:0;white-space:pre-wrap}
+.dcal-mdh{margin:6px 0 3px;font-weight:600;line-height:1.4;font-size:13px}
+.dcal-mdh[data-level="1"]{font-size:15px}
+.dcal-mdh[data-level="2"]{font-size:14px}
+.dcal-mdh[data-level="3"],.dcal-mdh[data-level="4"],
+.dcal-mdh[data-level="5"],.dcal-mdh[data-level="6"]{font-size:12.5px;color:var(--dsw-alias-label-primary)}
+.dcal-mdlist{margin:3px 0;padding-left:19px;display:flex;flex-direction:column;gap:2px}
+.dcal-mdlist li{white-space:pre-wrap}
+.dcal-mdlist li::marker{color:var(--dsw-alias-label-secondary)}
+.dcal-mdquote{margin:4px 0;padding:2px 0 2px 9px;border-left:2px solid var(--dsw-alias-border-l2);
   color:var(--dsw-alias-label-secondary)}
-.dcal-snaplabel b{font-weight:600;font-size:10.5px;color:var(--dsw-alias-label-primary);letter-spacing:0}
-.dcal-snaplabel span{font-variant-numeric:tabular-nums}
-.dcal-snaptext{width:100%;box-sizing:border-box;min-height:52px;resize:vertical;background:var(--dsw-alias-bg-layer-1);
-  border:1px solid var(--dsw-alias-border-l1);border-radius:6px;color:var(--dsw-alias-label-primary);font-size:12px;
-  line-height:1.55;padding:6px 8px;font-family:inherit}
-.dcal-snaptext:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
-.dcal-snaptext[data-blocked="true"]{border-color:var(--dsw-alias-state-warn-primary)}
+.dcal-mdpre{margin:4px 0;padding:7px 9px;border-radius:6px;overflow:auto;
+  background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);font-size:11.5px;
+  line-height:1.5;white-space:pre}
+.dcal-mdcode{padding:1px 4px;border-radius:4px;background:var(--dsw-alias-bg-layer-2);
+  border:1px solid var(--dsw-alias-border-l1);font-size:11.5px}
+.dcal-mdhr{border:0;border-top:1px solid var(--dsw-alias-border-l1);margin:7px 0}
+.dcal-mdlink{color:var(--dsw-alias-brand-primary);text-decoration:none;border-bottom:1px solid currentColor}
+.dcal-mdlink:hover{opacity:.85}
+
+/* timeline -- same shape as before, now readable as markdown */
 .dcal-tl{display:flex;flex-direction:column;gap:1px;max-height:260px;overflow:auto}
 .dcal-tlitem{display:flex;align-items:flex-start;gap:8px;padding:5px 4px;border-radius:6px}
 .dcal-tlitem:hover{background:var(--dcal-hover)}
@@ -560,6 +661,151 @@ window.__ModuleLoader__.load({
       return hour * 60 + minute
     }
     const duration = (start, end) => Math.max(0, minutes(end) - minutes(start))
+
+    /* --------------------------------------------------------------- markdown */
+
+    /**
+     * A deliberately small markdown renderer: headings, unordered/ordered lists,
+     * blockquotes, fenced code, horizontal rules, and inline `code` / **bold** /
+     * *italic* / [links](url). It exists because the snapshots and ideas are
+     * stored as plain markdown, and a wall of raw `##` / `-` markers reads as
+     * noise — but a full markdown engine would be a dependency this bundle does
+     * not have, and a rich text editor would rewrite what the user typed.
+     *
+     * Two rules keep it honest:
+     * - The stored text is never changed. Rendering is a read-time view only, and
+     *   clicking it returns to the raw textarea.
+     * - Anything it does not understand is shown verbatim, never swallowed.
+     *
+     * @returns an array of element nodes (never a string), so callers can nest it.
+     */
+    function renderInline(line, keyPrefix) {
+      // One pass over the inline syntaxes, in precedence order: code first so its
+      // contents are protected, then links, then emphasis.
+      const nodes = []
+      const pattern = /`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g
+      let cursor = 0
+      let match
+      let index = 0
+      while ((match = pattern.exec(line)) !== null) {
+        if (match.index > cursor) nodes.push(line.slice(cursor, match.index))
+        const key = `${keyPrefix}-i${index}`
+        index += 1
+        if (match[1] !== undefined) {
+          nodes.push(h('code', { key, className: 'dcal-mdcode' }, match[1]))
+        } else if (match[2] !== undefined) {
+          nodes.push(h('a', {
+            key, className: 'dcal-mdlink', href: match[3], target: '_blank', rel: 'noreferrer noopener',
+          }, match[2]))
+        } else if (match[4] !== undefined) {
+          nodes.push(h('b', { key }, match[4]))
+        } else {
+          nodes.push(h('i', { key }, match[5]))
+        }
+        cursor = match.index + match[0].length
+      }
+      if (cursor < line.length) nodes.push(line.slice(cursor))
+      return nodes.length === 0 ? [''] : nodes
+    }
+
+    function renderMarkdown(source) {
+      const lines = String(source ?? '').replace(/\r\n/g, '\n').split('\n')
+      const out = []
+      let index = 0
+      let paragraph = []
+      const flush = () => {
+        if (paragraph.length === 0) return
+        // Soft line breaks inside a paragraph stay visible: people write ideas as
+        // short lines, and joining them into one run would hide that shape.
+        out.push(h('p', { key: `p${out.length}`, className: 'dcal-mdp' },
+          renderInline(paragraph.join('\n'), `p${out.length}`)))
+        paragraph = []
+      }
+      while (index < lines.length) {
+        const line = lines[index]
+        const fence = line.match(/^\s*```(.*)$/)
+        if (fence !== null) {
+          flush()
+          const body = []
+          index += 1
+          while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) {
+            body.push(lines[index])
+            index += 1
+          }
+          index += 1
+          out.push(h('pre', { key: `pre${out.length}`, className: 'dcal-mdpre' }, body.join('\n')))
+          continue
+        }
+        if (/^\s*$/.test(line)) {
+          flush()
+          index += 1
+          continue
+        }
+        const heading = line.match(/^(#{1,6})\s+(.*)$/)
+        if (heading !== null) {
+          flush()
+          const level = heading[1].length
+          out.push(h(`h${Math.min(level + 2, 6)}`, {
+            key: `h${out.length}`, className: 'dcal-mdh', 'data-level': String(level),
+          }, renderInline(heading[2].trim(), `h${out.length}`)))
+          index += 1
+          continue
+        }
+        if (/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(line)) {
+          flush()
+          out.push(h('hr', { key: `hr${out.length}`, className: 'dcal-mdhr' }))
+          index += 1
+          continue
+        }
+        // A list block: consecutive items of the same kind, no blank line between.
+        const bullet = line.match(/^\s*[-*+]\s+(.*)$/)
+        const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/)
+        if (bullet !== null || numbered !== null) {
+          flush()
+          const ordered = numbered !== null && bullet === null
+          const items = []
+          while (index < lines.length) {
+            const current = lines[index]
+            const hit = ordered ? current.match(/^\s*\d+[.)]\s+(.*)$/) : current.match(/^\s*[-*+]\s+(.*)$/)
+            if (hit === null) break
+            items.push(h('li', { key: `li${out.length}-${items.length}` },
+              renderInline(hit[1], `li${out.length}-${items.length}`)))
+            index += 1
+          }
+          out.push(h(ordered ? 'ol' : 'ul', { key: `list${out.length}`, className: 'dcal-mdlist' }, items))
+          continue
+        }
+        const quote = line.match(/^\s*>\s?(.*)$/)
+        if (quote !== null) {
+          flush()
+          const body = []
+          while (index < lines.length) {
+            const hit = lines[index].match(/^\s*>\s?(.*)$/)
+            if (hit === null) break
+            body.push(hit[1])
+            index += 1
+          }
+          out.push(h('blockquote', { key: `q${out.length}`, className: 'dcal-mdquote' },
+            renderInline(body.join('\n'), `q${out.length}`)))
+          continue
+        }
+        paragraph.push(line)
+        index += 1
+      }
+      flush()
+      return out.length === 0 ? [h('p', { key: 'blank', className: 'dcal-mdp' }, '')] : out
+    }
+
+    /** The plain-text preview of a markdown string, for one-line summaries. */
+    function markdownLine(source, limit = 60) {
+      const flat = String(source ?? '')
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(line => line.replace(/^\s*(#{1,6}|[-*+]|\d+[.)])\s+/, '').trim())
+        .filter(line => line.length > 0 && !/^```/.test(line) && !/^\s*([-*_])\s*\1\s*\1/.test(line))
+        .join(' · ')
+      return flat.length > limit ? `${flat.slice(0, limit)}…` : flat
+    }
 
     /* -------------------------------------------------------------------- api */
 
@@ -2141,37 +2387,158 @@ window.__ModuleLoader__.load({
 
 
     /**
-     * A goal's own page: two snapshots you overwrite ("where it stands", "what is
-     * stuck") and one dated timeline you append to. The split matters — a single
-     * growing text box makes you re-read your whole history to answer "where am I
-     * now", and a snapshot alone loses how you got there.
+     * A markdown field: rendered while you read it, raw while you edit it.
      *
-     * Two rules it follows from the rest of the panel:
+     * That one rule is what makes the notebook work at both scales. A one-line
+     * note costs one click and one line; a dozen bullets with a heading stay
+     * scannable at rest instead of turning into a wall of `##` and `-`. Clicking
+     * the rendered text returns to the textarea with the exact original string,
+     * so rendering never becomes a lossy round trip.
+     */
+    function MarkdownField(props) {
+      const {
+        value, ariaLabel, placeholder, minRows, editing, onBegin, onChange, onCommit, busy, header,
+      } = props
+      const text = value ?? ''
+      if (editing) {
+        return h('div', { className: 'dcal-note2edit' },
+          h('textarea', {
+            className: 'dcal-notearea',
+            value: text,
+            autoFocus: true,
+            rows: minRows ?? 5,
+            placeholder: placeholder ?? '',
+            'aria-label': ariaLabel,
+            onChange: event => onChange(event.target.value),
+            onKeyDown: event => {
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                onCommit(true)
+                return
+              }
+              // Ctrl/Cmd+Enter saves a long note without leaving the keyboard.
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                onCommit(false)
+              }
+            },
+          }),
+          h('div', { className: 'dcal-actions' },
+            h('button', {
+              type: 'button', className: 'dcal-btn', 'data-primary': true, disabled: busy,
+              'aria-label': header === undefined ? '保存' : `保存${header}`,
+              onClick: () => onCommit(false),
+            }, '保存'),
+            h('span', { className: 'dcal-hint', style: { flex: 1 } }, 'Markdown：标题、列表、加粗、代码都能用'),
+            h('button', {
+              type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+              'aria-label': '取消这次编辑',
+              onClick: () => onCommit(true),
+            }, '取消')))
+      }
+      if (text.trim().length === 0) {
+        return h('div', {
+          className: 'dcal-note2empty',
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': `${ariaLabel}（还没写，点一下开始）`,
+          onClick: () => onBegin(),
+          onKeyDown: event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onBegin()
+            }
+          },
+        }, placeholder ?? '点一下开始写')
+      }
+      return h('div', {
+        className: 'dcal-note2body',
+        role: 'button',
+        tabIndex: 0,
+        title: '点一下改',
+        'aria-label': `${ariaLabel}，点一下编辑`,
+        onClick: event => {
+          // A rendered link is its own control; following it must not also open
+          // the editor underneath. `event` may be absent when a test drives the
+          // handler directly, so read it defensively.
+          if (event && event.target && event.target !== event.currentTarget) return
+          onBegin()
+        },
+        onKeyDown: event => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onBegin()
+          }
+        },
+      }, h('div', { className: 'dcal-md' }, renderMarkdown(text)))
+    }
+
+    /**
+     * A goal's own page — now a notebook rather than three fixed boxes.
+     *
+     * The user's complaint was concrete: "I have a progress, a blocker, and an
+     * idea; the idea is neither, and after ten ideas I want them all still there,
+     * separate." So the page is four labelled sections with four different
+     * promises, and each one is written in the shape that suits it:
+     *
+     *   进度  — one current state, overwritten. Answers "where am I".
+     *   卡点  — one current state, overwritten. Answers "what is in the way".
+     *   点子  — many, hand-ordered, each independently used up. Answers "what
+     *           could I do", which never collapses to one value.
+     *   时间线 — dated, append-only. Answers "how did I get here".
+     *
+     * Every section is markdown, and every section is click-to-edit: the page
+     * carries no permanent textareas, so a page with ten ideas still reads like a
+     * document instead of a form.
+     *
+     * Two rules it inherits from the rest of the panel:
      * - A line typed but not saved must not vanish when the drawer closes. That
      *   is the same promise the block editor keeps for its pending record.
      * - Every confirmation and every failure shows up INSIDE the drawer: the
      *   page-level notice renders under this drawer's mask, so a failed save
      *   reported there would look like nothing happened at all.
      */
-    function GoalProgress(props) {
+    function GoalNotebook(props) {
       const {
-        goal, busy, today, onClose, onSnapshot, onEntryAdd, onEntryEdit, onEntryDelete, onEntryRestore, notes,
+        goal, busy, today, onClose, onSnapshot, onEntryAdd, onEntryEdit, onEntryDelete, onEntryRestore,
+        onIdeaAdd, onIdeaEdit, onIdeaDelete, notes,
       } = props
       const [progress, setProgress] = useState(goal.progress ?? '')
       const [blockers, setBlockers] = useState(goal.blockers ?? '')
-      const [saving, setSaving] = useState(false)
+      const [editingField, setEditingField] = useState(null)
+      const [savingField, setSavingField] = useState(null)
       const [draft, setDraft] = useState('')
       const [kind, setKind] = useState('progress')
       // A blocker written into the timeline is usually also the new "current
       // blocker"; keeping both in sync is one checkbox instead of two places to
       // remember, and it can be turned off.
       const [syncBlocker, setSyncBlocker] = useState(true)
-      const [editing, setEditing] = useState(null)
-      const [editDraft, setEditDraft] = useState('')
-      const [editKind, setEditKind] = useState('progress')
+      const [editingEntry, setEditingEntry] = useState(null)
+      const [entryDraft, setEntryDraft] = useState('')
+      const [entryKind, setEntryKind] = useState('progress')
+      const [ideaDraft, setIdeaDraft] = useState('')
+      const [composing, setComposing] = useState(props.startComposing === true)
+      // "记一个点子" opens the notebook with the composer already focused. This is
+      // driven by an effect rather than only the initial state: the drawer is keyed
+      // by goal, so re-opening the same goal would otherwise reuse the old state.
+      const startedComposing = useRef(props.startComposing === true)
+      useEffect(() => {
+        if (props.startComposing === true && startedComposing.current !== true) {
+          startedComposing.current = true
+          setComposing(true)
+        }
+      }, [props.startComposing])
+      const [editingIdea, setEditingIdea] = useState(null)
+      const [ideaEditDraft, setIdeaEditDraft] = useState('')
+      const [showUsed, setShowUsed] = useState(false)
+      const [overIdea, setOverIdea] = useState(null)
       const [status, setStatus] = useState(null)
       const [closing, setClosing] = useState(false)
       const log = Array.isArray(goal.progressLog) ? goal.progressLog : []
+      const ideas = Array.isArray(goal.ideas) ? goal.ideas : []
+      const live = ideas.filter(idea => idea.done !== true)
+      const used = ideas.filter(idea => idea.done === true)
       const changed = progress.trim() !== (goal.progress ?? '') || blockers.trim() !== (goal.blockers ?? '')
       // The panel polls every few seconds, so a snapshot saved elsewhere (another
       // tab, or the agent) has to land here too — but never on top of a line the
@@ -2194,61 +2561,84 @@ window.__ModuleLoader__.load({
       }
       const ok = (text, undo) => setStatus({ text, error: false, undo: undo ?? null })
       const fail = text => setStatus({ text, error: true, undo: null })
+      /**
+       * Every write reports two things: did it land, and — if not — why. `act`
+       * already knows the reason; reducing it to a bare boolean here is what made
+       * the old page say "再点一次" for a byte-limit rejection or a bad id.
+       */
+      const outcome = result => {
+        if (result === false) return { ok: false, reason: '' }
+        if (result !== null && typeof result === 'object') {
+          return { ok: result.ok !== false, reason: typeof result.error === 'string' ? result.error : '' }
+        }
+        return { ok: result !== false, reason: '' }
+      }
+      const failWith = (lead, reason) => fail(reason.length > 0 ? `${lead}：${reason}` : lead)
+      // `true`  = saved;  false = failed;  'skipped' = nothing to do right now.
+      // The third value matters on close: a save that never ran must not look like
+      // one that succeeded, or a half-written snapshot would be dropped silently.
       const saveSnapshot = async silent => {
-        if (busy || saving || !changed) return true
-        setSaving(true)
+        if (!changed) return 'skipped'
+        if (busy || savingField !== null) return false
+        setSavingField('snapshot')
         try {
-          const saved = await onSnapshot({ goal_id: goal.id, progress: progress.trim(), blockers: blockers.trim() })
-          const worked = saved !== false
+          const { ok: worked, reason } = outcome(await onSnapshot({
+            goal_id: goal.id, progress: progress.trim(), blockers: blockers.trim(),
+          }))
           if (!silent) {
             if (worked) ok('现状已保存（覆盖了上一次）')
-            else fail('现状没存上，再点一次「保存现状」')
+            else failWith('现状没存上，再点一次「保存现状」', reason)
           }
           return worked
         } catch (problem) {
           if (!silent) fail(`现状没存上：${String(problem?.message ?? problem)}`)
           return false
         } finally {
-          setSaving(false)
+          setSavingField(null)
         }
       }
       const addEntry = async () => {
         const body = draft.trim()
-        if (body.length === 0 || busy) return
-        const added = await onEntryAdd({
+        if (body.length === 0) return 'skipped'
+        if (busy) return false
+        const { ok: added, reason } = outcome(await onEntryAdd({
           goal_id: goal.id,
           text: body,
           entry_kind: kind,
           ...(kind === 'blocker' && syncBlocker ? { set_blocker: true } : {}),
-        })
-        if (added === false) {
-          fail('这条没记上，再点一次「记下」')
-          return
+        }))
+        if (!added) {
+          failWith('这条没记上，再点一次「记下」', reason)
+          return false
         }
         setDraft('')
         ok(kind === 'blocker' && syncBlocker ? '记进时间线了，当前卡点也换了' : '记进时间线了')
+        return true
       }
-      const beginEdit = entry => {
-        setEditing(entry.id)
-        setEditDraft(entry.text)
-        setEditKind(entry.kind ?? 'progress')
+      const beginEntryEdit = entry => {
+        setEditingEntry(entry.id)
+        setEntryDraft(entry.text)
+        setEntryKind(entry.kind ?? 'progress')
       }
-      const cancelEdit = () => {
-        setEditing(null)
-        setEditDraft('')
+      const cancelEntryEdit = () => {
+        setEditingEntry(null)
+        setEntryDraft('')
       }
-      const commitEdit = async () => {
-        const body = editDraft.trim()
-        if (editing === null || body.length === 0 || busy) return
+      const commitEntryEdit = async () => {
+        const body = entryDraft.trim()
+        if (editingEntry === null || body.length === 0) return 'skipped'
+        if (busy) return false
         // The previous wording rides along with the confirmation, so undoing a
         // wrong edit needs no second read from the goal.
-        const current = log.find(entry => entry.id === editing) ?? null
-        const saved = await onEntryEdit({ goal_id: goal.id, entry_id: editing, text: body, entry_kind: editKind })
-        if (saved === false) {
-          fail('这条没改上，再点一次「保存」')
-          return
+        const current = log.find(entry => entry.id === editingEntry) ?? null
+        const { ok: saved, reason } = outcome(await onEntryEdit({
+          goal_id: goal.id, entry_id: editingEntry, text: body, entry_kind: entryKind,
+        }))
+        if (!saved) {
+          failWith('这条没改上，再点一次「保存」', reason)
+          return false
         }
-        cancelEdit()
+        cancelEntryEdit()
         ok('这条已修改', current === null ? null : {
           action: 'goal_progress_edit',
           payload: {
@@ -2259,12 +2649,13 @@ window.__ModuleLoader__.load({
           },
           message: '已恢复原来的写法',
         })
+        return true
       }
       const removeEntry = async entry => {
-        const removed = await onEntryDelete({ goal_id: goal.id, entry_id: entry.id })
-        if (removed === false) {
-          fail('这条没删掉，再点一次')
-          return
+        const { ok: removed, reason } = outcome(await onEntryDelete({ goal_id: goal.id, entry_id: entry.id }))
+        if (!removed) {
+          failWith('这条没删掉，再点一次', reason)
+          return false
         }
         // Restoring carries the original `at`, so the entry returns to its place
         // in the timeline instead of jumping to the end.
@@ -2273,6 +2664,124 @@ window.__ModuleLoader__.load({
           payload: { goal_id: goal.id, text: entry.text, entry_kind: entry.kind, at: entry.at },
           message: '已恢复这条',
         })
+        return true
+      }
+      const addIdea = async () => {
+        const body = ideaDraft.trim()
+        if (body.length === 0) return 'skipped'
+        if (busy) return false
+        const { ok: added, reason } = outcome(await onIdeaAdd({ goal_id: goal.id, text: body }))
+        if (!added) {
+          failWith('这个点子没存上，再点一次「存下」', reason)
+          return false
+        }
+        setIdeaDraft('')
+        setComposing(false)
+        ok('点子存下了，置顶')
+        return true
+      }
+      const commitIdeaEdit = async (idea, silent) => {
+        const body = ideaEditDraft.trim()
+        if (body.length === 0) {
+          fail('点子不能是空的；想删就点 ×')
+          return false
+        }
+        if (body === idea.text) {
+          setEditingIdea(null)
+          return 'skipped'
+        }
+        const { ok: saved, reason } = outcome(await onIdeaEdit({ goal_id: goal.id, idea_id: idea.id, text: body }))
+        if (!saved) {
+          failWith('这个点子没改上，再试一次', reason)
+          return false
+        }
+        setEditingIdea(null)
+        if (silent !== true) {
+          ok('点子改好了', {
+            action: 'goal_idea_edit',
+            payload: { goal_id: goal.id, idea_id: idea.id, text: idea.text },
+            message: '已恢复原来的点子',
+          })
+        }
+        return true
+      }
+      const toggleIdea = async idea => {
+        const next = idea.done !== true
+        const { ok: saved, reason } = outcome(await onIdeaEdit({ goal_id: goal.id, idea_id: idea.id, done: next }))
+        if (!saved) {
+          failWith('没改上，再点一次', reason)
+          return false
+        }
+        if (next) setShowUsed(false)
+        ok(next ? '标成已用掉了，收进下面' : '放回点子里了', {
+          action: 'goal_idea_edit',
+          payload: { goal_id: goal.id, idea_id: idea.id, done: idea.done === true },
+          message: '已改回去',
+        })
+        return true
+      }
+      const removeIdea = async idea => {
+        const { ok: removed, reason } = outcome(await onIdeaDelete({ goal_id: goal.id, idea_id: idea.id }))
+        if (!removed) {
+          failWith('这个点子没删掉，再点一次', reason)
+          return false
+        }
+        ok('已删掉这个点子', {
+          action: 'goal_idea',
+          payload: { goal_id: goal.id, text: idea.text, done: idea.done, order: idea.order, at: idea.at },
+          message: '已恢复这个点子',
+        })
+        return true
+      }
+      /**
+       * Reordering a shelf is a drag, and a drag needs writing: the dropped idea
+       * takes the midpoint between its two new neighbours, which survives the
+       * server's order sort without renumbering the whole shelf.
+       */
+      const writeOrder = async (ideaId, next) => {
+        const { ok: moved, reason } = outcome(await onIdeaEdit({ goal_id: goal.id, idea_id: ideaId, order: next }))
+        if (!moved) failWith('换个位置没存上，再试一次', reason)
+        return moved
+      }
+      /**
+       * Keyboard/touch reordering, mirroring the drag: the idea lands between the
+       * two rows it is moving past. `live` is already in shelf order, so moving up
+       * one place means "between live[i-2] and live[i-1]", and moving down one
+       * place means "between live[i+1] and live[i+2]". A drag is the fast path, but
+       * a shelf that can only be reordered with a mouse is half unusable.
+       */
+      const shiftIdea = async (index, delta) => {
+        const target = index + delta
+        if (target < 0 || target >= live.length) return
+        // The neighbour being crossed, and the one beyond it (or an extrapolated
+        // edge, so the first/last move still works at the ends of the shelf).
+        const crossed = live[target].order
+        const beyond = delta < 0
+          ? (target - 1 >= 0 ? live[target - 1].order : crossed - 2)
+          : (target + 1 < live.length ? live[target + 1].order : crossed + 2)
+        const low = Math.min(crossed, beyond)
+        const high = Math.max(crossed, beyond)
+        await writeOrder(live[index].id, (low + high) / 2)
+      }
+      const dropIdea = async (event, target) => {
+        event.preventDefault()
+        event.stopPropagation()
+        setOverIdea(null)
+        let dragged = null
+        try {
+          dragged = JSON.parse(event.dataTransfer.getData('text/plain'))
+        } catch {
+          return
+        }
+        if (dragged?.kind !== 'idea' || dragged.id === target.id) return
+        const list = live
+        const from = list.findIndex(idea => idea.id === dragged.id)
+        const to = list.findIndex(idea => idea.id === target.id)
+        if (from < 0 || to < 0) return
+        const before = to > 0 ? list[to - 1].order : list[to].order - 2
+        const after = list[to].order
+        const next = (before + after) / 2
+        await writeOrder(dragged.id, next)
       }
       const undo = async () => {
         const step = status?.undo
@@ -2283,27 +2792,234 @@ window.__ModuleLoader__.load({
         else ok(step.message ?? '已恢复')
       }
       /**
-       * Closing must not cost the user what they typed. A pending snapshot is
-       * saved first (its own promise is "overwrite"), matching the block editor.
+       * Closing must not cost the user what they typed — and must not pretend it
+       * saved something it did not. So every pending surface is committed first,
+       * and a failure keeps the drawer open with the text still in it.
+       *
+       * The surfaces are: an open idea editor, the idea composer, a half-typed
+       * timeline line, an open timeline edit, and the two snapshots.
        */
       const close = async () => {
         if (closing) return
         setClosing(true)
         try {
-          if (changed) await saveSnapshot(true)
+          if (editingIdea !== null) {
+            const idea = ideas.find(item => item.id === editingIdea)
+            if (idea !== undefined && ideaEditDraft.trim().length > 0 && ideaEditDraft !== idea.text) {
+              if ((await commitIdeaEdit(idea, true)) === false) return
+            } else {
+              setEditingIdea(null)
+            }
+          }
+          if (composing && ideaDraft.trim().length > 0) {
+            if ((await addIdea()) === false) return
+          }
+          if (editingEntry !== null && entryDraft.trim().length > 0) {
+            if ((await commitEntryEdit()) === false) return
+          }
+          if (draft.trim().length > 0) {
+            if ((await addEntry()) === false) return
+          }
+          if ((await saveSnapshot(true)) === false) return
           onClose()
         } finally {
           setClosing(false)
         }
-      }
-      // The composer offers 进展 and 卡点 only: a free-form "note" about this goal
-      // already has a home in the right rail, and a second one would just be a
-      // place to forget which of the two you wrote it in. Older entries of that
-      // kind still render with their own label.
+      }      // A date-only marker: the page should not read as a form with three ways to
+      // type the same thing.
       const kinds = [['progress', '进展'], ['blocker', '卡点']]
       const kindLabel = value => ({
         progress: '进展', blocker: '卡点', note: '笔记',
       })[value] ?? '进展'
+      const fieldLabel = { progress: '当前进度', blockers: '当前卡点' }
+      const beginField = which => {
+        if (busy) return
+        setEditingField(which)
+      }
+      const commitField = async (which, cancel) => {
+        if (cancel) {
+          // 取消 means "forget what I was typing", so the field goes back to the
+          // stored value before closing — otherwise the word is a lie.
+          if (which === 'progress') setProgress(goal.progress ?? '')
+          else setBlockers(goal.blockers ?? '')
+          setEditingField(null)
+          return
+        }
+        // A snapshot is only ever written whole, so saving from the field and
+        // saving from the button are the same call; the difference is that the
+        // field closes afterwards.
+        const saved = await saveSnapshot(false)
+        if (saved !== false) setEditingField(null)
+      }
+      const snapshotField = which => {
+        const value = which === 'progress' ? progress : blockers
+        const set = which === 'progress' ? setProgress : setBlockers
+        const tone = which === 'progress' ? 'progress' : 'blocker'
+        return h('div', {
+          className: 'dcal-note2',
+          'data-tone': tone,
+          'data-blocked': which === 'blockers' && value.trim().length > 0 ? 'true' : 'false',
+        },
+        h('div', { className: 'dcal-note2head' },
+          h('b', null, fieldLabel[which]),
+          which === 'progress'
+            ? h('span', null, goal.progressUpdatedAt ? `保存于 ${stamp(goal.progressUpdatedAt)}` : '还没写')
+            : h('span', null, value.trim().length > 0 ? '有东西挡着' : '没写')),
+        h(MarkdownField, {
+          value,
+          ariaLabel: fieldLabel[which],
+          placeholder: which === 'progress'
+            ? '做到哪一步了？可以写一段，也可以用 markdown 列清单'
+            : '卡在哪？没有就留空',
+          minRows: 4,
+          editing: editingField === which,
+          busy: busy || savingField === 'snapshot',
+          header: fieldLabel[which],
+          onBegin: () => beginField(which),
+          onChange: set,
+          onCommit: cancel => commitField(which, cancel),
+        }))
+      }
+      const beginIdeaEdit = idea => {
+        setEditingIdea(idea.id)
+        setIdeaEditDraft(idea.text)
+      }
+      const ideaRow = (idea, index) => (editingIdea === idea.id
+        ? h('div', { key: idea.id, className: 'dcal-idea', 'data-done': idea.done === true ? 'true' : 'false' },
+          h('div', { className: 'dcal-ideaedit' },
+            h('textarea', {
+              className: 'dcal-notearea',
+              'data-compact': 'true',
+              value: ideaEditDraft,
+              rows: 3,
+              autoFocus: true,
+              'aria-label': '改这个点子',
+              onChange: event => setIdeaEditDraft(event.target.value),
+              onKeyDown: event => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation()
+                  setEditingIdea(null)
+                  return
+                }
+                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault()
+                  commitIdeaEdit(idea)
+                }
+              },
+            }),
+            h('div', { className: 'dcal-actions' },
+              h('button', {
+                type: 'button', className: 'dcal-btn', 'data-primary': true,
+                'aria-label': '保存这个点子',
+                disabled: busy || ideaEditDraft.trim().length === 0,
+                onClick: () => commitIdeaEdit(idea),
+              }, '保存'),
+              h('button', {
+                type: 'button', className: 'dcal-btn', 'data-quiet': true,
+                onClick: () => setEditingIdea(null),
+              }, '取消'))))
+        : h('div', {
+          key: idea.id,
+          className: 'dcal-idea',
+          'data-done': idea.done === true ? 'true' : 'false',
+          'data-over': overIdea === idea.id ? 'true' : 'false',
+          onDragOver: event => {
+            if (idea.done === true) return
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+            if (overIdea !== idea.id) setOverIdea(idea.id)
+          },
+          onDragLeave: () => setOverIdea(null),
+          onDrop: event => dropIdea(event, idea),
+        },
+        h('button', {
+          type: 'button',
+          className: 'dcal-ideacheck',
+          'data-on': idea.done === true,
+          title: idea.done === true ? '放回点子（还没用掉）' : '标成已用掉：留在下面，不再占着列表',
+          'aria-label': idea.done === true ? '放回这个点子' : '把这个点子标成已用掉',
+          disabled: busy,
+          onClick: () => toggleIdea(idea),
+        }, '✓'),
+        idea.done === true
+          ? null
+          : h('button', {
+            type: 'button', className: 'dcal-ideagrip', tabIndex: -1, 'aria-hidden': true,
+            title: '按住拖动排序', draggable: true,
+            onDragStart: event => {
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData('text/plain', JSON.stringify({ kind: 'idea', id: idea.id }))
+            },
+          }, '⣿'),
+        h('div', {
+          className: 'dcal-ideabody',
+          role: 'button',
+          tabIndex: 0,
+          title: '点一下改这个点子',
+          'aria-label': '改这个点子的内容',
+          onClick: event => {
+            // A link rendered from the markdown is its own control: clicking it
+            // follows the link and must not also flip the row into edit mode.
+            if (event && event.target && event.target !== event.currentTarget) return
+            beginIdeaEdit(idea)
+          },
+          onKeyDown: event => {
+            if (event.target !== event.currentTarget) return
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            beginIdeaEdit(idea)
+          },
+        }, h('div', { className: 'dcal-md' }, renderMarkdown(idea.text))),
+        h('div', { className: 'dcal-ideaops' },
+          h('span', { className: 'dcal-ideatime', title: stamp(idea.at) },
+            idea.source === 'ai' ? 'AI · ' : '', stamp(idea.at)),
+          h('button', {
+            type: 'button', className: 'dcal-ideamove', title: '往上挪一位',
+            'aria-label': '把这个点子上移', disabled: busy || idea.done === true || index === 0,
+            onClick: () => shiftIdea(index, -1),
+          }, '↑'),
+          h('button', {
+            type: 'button', className: 'dcal-ideamove', title: '往下挪一位',
+            'aria-label': '把这个点子下移', disabled: busy || idea.done === true || index === live.length - 1,
+            onClick: () => shiftIdea(index, 1),
+          }, '↓'),
+          h('button', {
+            type: 'button', className: 'dcal-recorddel', title: '删掉这个点子',
+            'aria-label': '删掉这个点子', disabled: busy, onClick: () => removeIdea(idea),
+          }, '×'))))
+      const ideaComposer = h('div', { className: 'dcal-note2', style: { gap: 6 } },
+        h('textarea', {
+          className: 'dcal-notearea',
+          'data-compact': 'true',
+          value: ideaDraft,
+          autoFocus: true,
+          rows: 3,
+          placeholder: '一个点子…可以写多行，也可以用 markdown',
+          'aria-label': '新点子',
+          onChange: event => setIdeaDraft(event.target.value),
+          onKeyDown: event => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              setIdeaDraft('')
+              setComposing(false)
+              return
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              addIdea()
+            }
+          },
+        }),
+        h('div', { className: 'dcal-actions' },
+          h('button', {
+            type: 'button', className: 'dcal-btn', 'data-primary': true,
+            disabled: busy || ideaDraft.trim().length === 0, onClick: addIdea,
+          }, '存下'),
+          h('button', {
+            type: 'button', className: 'dcal-btn', 'data-quiet': true,
+            onClick: () => { setIdeaDraft(''); setComposing(false) },
+          }, '取消'),
+          h('span', { className: 'dcal-hint', style: { flex: 1 } }, '存下就置顶；用掉的点子会收进下面')))
       return h(React.Fragment, null,
         h('div', { className: 'dcal-mask dcal-goalmask', onClick: close, 'aria-hidden': true }),
         h('div', { className: 'dcal-drawer dcal-goaldrawer', role: 'dialog', 'aria-label': `目标：${goal.title}` },
@@ -2314,13 +3030,18 @@ window.__ModuleLoader__.load({
               (goal.kind ?? 'practice') === 'work' ? '工作' : '练习'),
             h('span', { className: 'dcal-spacer' }),
             h('button', {
-              type: 'button', className: 'dcal-iconbtn', title: '关闭（没保存的现状会先存下来）',
+              type: 'button', className: 'dcal-iconbtn', title: '关闭（没保存的文字会先存下来）',
               'aria-label': '关闭目标进度', onClick: close,
             }, '×')),
           h('div', { className: 'dcal-goalpage' },
             status === null
               ? null
-              : h('div', { className: 'dcal-goalstatus', 'data-error': status.error === true ? 'true' : 'false' },
+              : h('div', {
+                className: 'dcal-goalstatus',
+                role: 'status',
+                'aria-live': 'polite',
+                'data-error': status.error === true ? 'true' : 'false',
+              },
                 h('span', null, status.text),
                 status.undo === null || status.undo === undefined
                   ? null
@@ -2332,44 +3053,60 @@ window.__ModuleLoader__.load({
                   type: 'button', className: 'dcal-iconbtn', title: '关闭提示', 'aria-label': '关闭这条提示',
                   onClick: () => setStatus(null),
                 }, '×')),
-            h('div', { className: 'dcal-snap' },
-              h('div', { className: 'dcal-snaplabel' },
-                h('b', null, '当前进度'),
-                h('span', null, goal.progressUpdatedAt ? `保存于 ${stamp(goal.progressUpdatedAt)}` : '还没写')),
-              h('textarea', {
-                className: 'dcal-snaptext',
-                value: progress,
-                placeholder: '做到哪一步了？比如「Host 和 Client 都通了，差文档」',
-                'aria-label': '当前进度',
-                onChange: event => setProgress(event.target.value),
-              }),
-              progress.trim().length === 0
-                ? h('div', { className: 'dcal-drawerhint' }, '一句话就够：现在到哪儿了。')
+            h('div', { className: 'dcal-sec' },
+              h('div', { className: 'dcal-sechead' },
+                h('b', null, '现状'), h('em', null, '覆盖写，只留现在的样子')),
+              h('div', { className: 'dcal-snaps' },
+                snapshotField('progress'),
+                snapshotField('blockers')),
+              h('div', { className: 'dcal-actions' },
+                h('button', {
+                  type: 'button', className: 'dcal-btn', 'data-primary': true,
+                  disabled: busy || savingField !== null || closing || !changed,
+                  title: '这两栏会覆盖，不是追加',
+                  onClick: async () => {
+                    const saved = await saveSnapshot(false)
+                    // A successful save from the button returns the section to its
+                    // reading state: the text is committed, so the textarea is closed.
+                    if (saved !== false) setEditingField(null)
+                  },
+                }, savingField === 'snapshot' ? '保存中…' : '保存现状'),
+                h('span', { className: 'dcal-hint', style: { flex: 1 } },
+                  changed ? '有没保存的改动，关掉抽屉会先存下来。' : '想留痕就写进下面的时间线。'))),
+            h('div', { className: 'dcal-sec' },
+              h('div', { className: 'dcal-sechead' },
+                h('b', null, '点子'),
+                h('span', null, live.length > 0 ? `${live.length} 个还没用掉` : '还没攒下点子'),
+                h('em', null, '一份点子清单，不会混进时间线'),
+                h('button', {
+                  type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy || composing,
+                  'aria-label': '加一个点子', style: { marginLeft: 'auto' }, onClick: () => setComposing(true),
+                }, '＋ 点子')),
+              composing ? ideaComposer : null,
+              live.length === 0
+                ? (composing ? null : h('div', { className: 'dcal-ideaempty' },
+                  '想到什么就先扔这儿：它既不是进度也不是卡点，攒着不用马上处理。'))
+                : h('div', { className: 'dcal-ideas' }, live.map((idea, index) => ideaRow(idea, index))),
+              used.length === 0
+                ? null
+                : h(React.Fragment, null,
+                  h('button', {
+                    type: 'button', className: 'dcal-ideasmore',
+                    'aria-expanded': showUsed ? 'true' : 'false',
+                    onClick: () => setShowUsed(value => !value),
+                  }, `${showUsed ? '收起' : '看'}已用掉的 ${used.length} 个`),
+                  showUsed ? h('div', { className: 'dcal-ideaused' }, used.map((idea, index) => ideaRow(idea, index))) : null),
+              // The cap is real (the Host keeps the newest 80), so say so rather
+              // than letting the oldest idea disappear without a word.
+              live.length + used.length >= IDEA_CAP
+                ? h('div', { className: 'dcal-drawerhint' },
+                  `点子已满 ${IDEA_CAP} 条，再存新的会把最早的一条挤掉。`)
                 : null),
-            h('div', { className: 'dcal-snap' },
-              h('div', { className: 'dcal-snaplabel' },
-                h('b', null, '当前卡点'),
-                blockers.trim().length > 0 ? h('span', null, '有东西挡着') : h('span', null, '没写')),
-              h('textarea', {
-                className: 'dcal-snaptext',
-                'data-blocked': blockers.trim().length > 0,
-                value: blockers,
-                placeholder: '卡在哪？没有就留空',
-                'aria-label': '当前卡点',
-                onChange: event => setBlockers(event.target.value),
-              })),
-            h('div', { className: 'dcal-actions' },
-              h('button', {
-                type: 'button', className: 'dcal-btn', 'data-primary': true,
-                disabled: busy || saving || closing || !changed, title: '这两个框会覆盖，不是追加',
-                onClick: () => saveSnapshot(false),
-              }, saving ? '保存中…' : '保存现状'),
-              h('span', { className: 'dcal-hint', style: { flex: 1 } },
-                changed ? '有没保存的改动，关掉抽屉会先存下来。' : '保存现状会覆盖上一次，想留痕就写进下面的时间线。')),
-            h('div', { className: 'dcal-snap' },
-              h('div', { className: 'dcal-snaplabel' },
+            h('div', { className: 'dcal-sec' },
+              h('div', { className: 'dcal-sechead' },
                 h('b', null, '时间线'),
-                h('span', null, log.length > 0 ? `${log.length} 条 · 只追加` : '只追加')),
+                h('span', null, log.length > 0 ? `${log.length} 条 · 只追加` : '只追加'),
+                h('em', null, '怎么走到今天的')),
               h('div', { className: 'dcal-schedulerrow' },
                 h('input', {
                   className: 'dcal-input', style: { flex: 1, minWidth: 130 }, value: draft,
@@ -2396,54 +3133,55 @@ window.__ModuleLoader__.load({
                   ? h('button', {
                     type: 'button', className: 'dcal-kindbtn', 'data-on': syncBlocker,
                     'aria-label': '同时更新当前卡点',
-                    title: '这条卡点同时写进上面的「当前卡点」',
+                    title: '这条卡点同时写进上面的「卡点」栏',
                     onClick: () => setSyncBlocker(value => !value),
                   }, syncBlocker ? '✓ 同时更新当前卡点' : '只记进时间线')
                   : null),
               log.length === 0
                 ? h('div', { className: 'dcal-drawerhint' }, '还没有条目。做完一段、换个方向、撞上堵点，写一句。')
                 : h('div', { className: 'dcal-tl' },
-                  [...log].reverse().map(entry => (editing === entry.id
+                  [...log].reverse().map(entry => (editingEntry === entry.id
                     ? h('div', { key: entry.id, className: 'dcal-tlitem' },
                       h('span', { className: 'dcal-tltime', title: stamp(entry.at) }, stamp(entry.at)),
                       h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 } },
-                        h('input', {
-                          className: 'dcal-input', value: editDraft, 'aria-label': '修改这条进展',
-                          onChange: event => setEditDraft(event.target.value),
+                        h('textarea', {
+                          className: 'dcal-notearea', 'data-compact': 'true', value: entryDraft, rows: 3,
+                          'aria-label': '修改这条进展',
+                          onChange: event => setEntryDraft(event.target.value),
                           onKeyDown: event => {
                             if (event.key === 'Escape') {
                               event.stopPropagation()
-                              cancelEdit()
+                              cancelEntryEdit()
                               return
                             }
-                            if (event.key !== 'Enter') return
-                            if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
-                            event.preventDefault()
-                            commitEdit()
+                            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                              event.preventDefault()
+                              commitEntryEdit()
+                            }
                           },
                         }),
                         h('div', { className: 'dcal-kinds' },
                           kinds.map(([id, label]) => h('button', {
-                            key: id, type: 'button', className: 'dcal-kindbtn', 'data-on': editKind === id,
-                            onClick: () => setEditKind(id),
+                            key: id, type: 'button', className: 'dcal-kindbtn', 'data-on': entryKind === id,
+                            onClick: () => setEntryKind(id),
                           }, label))),
                         h('div', { className: 'dcal-actions' },
                           h('button', {
                             type: 'button', className: 'dcal-btn', 'data-primary': true,
                             'aria-label': '保存这条进展的修改',
-                            disabled: busy || editDraft.trim().length === 0, onClick: commitEdit,
+                            disabled: busy || entryDraft.trim().length === 0, onClick: commitEntryEdit,
                           }, '保存'),
-                          h('button', { type: 'button', className: 'dcal-btn', 'data-quiet': true, onClick: cancelEdit }, '取消'))))
+                          h('button', { type: 'button', className: 'dcal-btn', 'data-quiet': true, onClick: cancelEntryEdit }, '取消'))))
                     : h('div', { key: entry.id, className: 'dcal-tlitem' },
                       h('span', { className: 'dcal-tltime', title: stamp(entry.at) }, stamp(entry.at)),
                       h('span', { className: 'dcal-tlkind', 'data-kind': entry.kind ?? 'progress' },
                         kindLabel(entry.kind ?? 'progress')),
-                      h('span', { className: 'dcal-tltext' }, entry.text),
+                      h('div', { className: 'dcal-tltext' }, h('div', { className: 'dcal-md' }, renderMarkdown(entry.text))),
                       entry.source === 'ai' ? h('span', { className: 'dcal-chip', title: 'AI 写的' }, 'AI') : null,
                       h('div', { className: 'dcal-tlactions' },
                         h('button', {
                           type: 'button', className: 'dcal-recordeditbtn', title: '改这条（时间不变）',
-                          'aria-label': '修改这条进展', disabled: busy, onClick: () => beginEdit(entry),
+                          'aria-label': '修改这条进展', disabled: busy, onClick: () => beginEntryEdit(entry),
                         }, '改'),
                         h('button', {
                           type: 'button', className: 'dcal-recorddel', title: '删除这条',
@@ -2454,22 +3192,25 @@ window.__ModuleLoader__.load({
             // without creating a second, competing place to write them.
             (notes ?? []).length === 0
               ? null
-              : h('div', { className: 'dcal-snap' },
-                h('div', { className: 'dcal-snaplabel' },
+              : h('div', { className: 'dcal-sec' },
+                h('div', { className: 'dcal-sechead' },
                   h('b', null, '归到这个目标的记录'),
                   h('span', null, `${notes.length} 条 · 在右栏写`)),
                 h('div', { className: 'dcal-tl' },
                   (notes ?? []).map(note => h('div', { key: note.id, className: 'dcal-tlitem' },
                     h('span', { className: 'dcal-tltime', title: note.day }, String(note.day ?? '').slice(5)),
-                    h('span', { className: 'dcal-tltext' }, note.text))))),
+                    h('div', { className: 'dcal-tltext' },
+                      h('div', { className: 'dcal-md' }, renderMarkdown(note.text))))))),
             h('div', { className: 'dcal-drawerhint' },
-              '现状是覆盖的，时间线是追加的：现状回答「现在在哪」，时间线回答「怎么走到这里的」。AI 也能读这两样，你说改它才改。'))))
+              '四个栏各管一件事：现状覆盖写，点子越攒越多、用掉就收起，时间线只追加。'
+              + '都能写 markdown，点一下变原文编辑。AI 也能读这些，你说改它才改。'))))
     }
 
     function GoalView(props) {
       const {
         state, busy, onPickDay, onGoalUpdate, onCreate, drafting, onCancel, onArchive, onSchedule, onLoadDay,
         onSnapshot, onEntryAdd, onEntryEdit, onEntryDelete, onEntryRestore,
+        onIdeaAdd, onIdeaEdit, onIdeaDelete,
         onGoalMove, onGoalOrder, onGroupCreate, onGroupUpdate, onGroupDelete, onGroupToggle, onGroupOrder,
       } = props
       const [scheduling, setScheduling] = useState(null)
@@ -2485,23 +3226,29 @@ window.__ModuleLoader__.load({
       // opens: a "收起" label here would be a control the user cannot reach.
       const pageButton = goal => h('button', {
         type: 'button', className: 'dcal-btn', disabled: busy,
-        title: '打开这个目标的进度与卡点',
+        title: '打开这个目标的笔记本：进度、卡点、点子、时间线',
         onClick: () => setOpenGoal(goal.id),
-      }, '进度')
+      }, '笔记本')
       /** One line of the page at rest, so the drawer is never required. */
       const peek = goal => {
         const last = Array.isArray(goal.progressLog) && goal.progressLog.length > 0
           ? goal.progressLog[goal.progressLog.length - 1] : null
         const progress = (goal.progress ?? '').trim()
         const blockers = (goal.blockers ?? '').trim()
-        if (progress.length === 0 && blockers.length === 0 && last === null) return null
+        const openIdeas = Array.isArray(goal.ideas)
+          ? goal.ideas.filter(idea => idea.done !== true).length
+          : (goal.ideaOpen ?? 0)
+        if (progress.length === 0 && blockers.length === 0 && last === null && openIdeas === 0) return null
         return h('div', { className: 'dcal-goalpeek' },
-          progress.length > 0 ? h('div', null, h('b', null, '进度 '), h('span', null, progress)) : null,
+          progress.length > 0 ? h('div', null, h('b', null, '进度 '), h('span', null, markdownLine(progress))) : null,
           blockers.length > 0
-            ? h('div', null, h('i', null, '卡点 '), h('span', null, blockers))
+            ? h('div', null, h('i', null, '卡点 '), h('span', null, markdownLine(blockers)))
             : null,
-          progress.length === 0 && blockers.length === 0
-            ? h('div', null, h('b', null, '最近 '), h('span', null, last.text))
+          openIdeas > 0
+            ? h('div', null, h('b', null, '点子 '), h('span', null, `${openIdeas} 个还没用掉`))
+            : null,
+          progress.length === 0 && blockers.length === 0 && last !== null
+            ? h('div', null, h('b', null, '最近 '), h('span', null, markdownLine(last.text)))
             : null)
       }
       const scheduleButton = goal => h('button', {
@@ -2884,7 +3631,11 @@ window.__ModuleLoader__.load({
         busy,
         items: [
           { key: 'schedule', label: '排进日程', onSelect: () => setScheduling(goal.id) },
-          { key: 'page', label: '进度与卡点', onSelect: () => setOpenGoal(goal.id) },
+          { key: 'page', label: '笔记本（进度 / 卡点 / 点子）', onSelect: () => setOpenGoal(goal.id) },
+          // Catching a thought is the one thing worth a shorter path than the
+          // page itself: this opens the notebook with the idea composer already
+          // focused, so "I just thought of something" is one click, not three.
+          { key: 'idea', label: '记一个点子', onSelect: () => setOpenGoal({ id: goal.id, composing: true }) },
           ...groups
             .filter(group => group.id !== (goal.groupId ?? null))
             .map(group => ({
@@ -3087,13 +3838,18 @@ window.__ModuleLoader__.load({
         openGoal === null
           ? null
           : (() => {
-            const goal = goals.find(item => item.id === openGoal)
+            // `openGoal` is either a goal id (the notebook button) or
+            // `{ id, composing }` (the "记一个点子" menu entry).
+            const wanted = typeof openGoal === 'object' && openGoal !== null ? openGoal.id : openGoal
+            const composing = typeof openGoal === 'object' && openGoal !== null && openGoal.composing === true
+            const goal = goals.find(item => item.id === wanted)
             if (goal === undefined) return null
-            return h(GoalProgress, {
-              key: `progress-${goal.id}`,
+            return h(GoalNotebook, {
+              key: `notebook-${goal.id}`,
               goal,
               busy,
               today: state.today,
+              startComposing: composing,
               // Read-only: the timeline is written here, but a note filed to this
               // goal was written in the rail and stays editable there.
               notes: (state.notes ?? []).filter(note => note.topic?.kind === 'goal' && note.topic?.id === goal.id),
@@ -3103,6 +3859,9 @@ window.__ModuleLoader__.load({
               onEntryEdit,
               onEntryDelete,
               onEntryRestore,
+              onIdeaAdd,
+              onIdeaEdit,
+              onIdeaDelete,
             })
           })())
     }
@@ -3253,6 +4012,13 @@ window.__ModuleLoader__.load({
       }
 
       const windows = state.windows ?? WINDOWS
+      /**
+       * The notebook's callbacks resolve to `true` on success, or to
+       * `{ ok: false, error }`. Reducing a failure to a bare `false` here is what
+       * made the old page say a generic "再点一次" for a byte-limit rejection or a
+       * stale id; the real reason is already in `act`'s result.
+       */
+      const report = result => (result.ok === true ? true : { ok: false, error: result.error ?? '' })
       const selected = selectedId === null
         ? null
         : Object.values(state.days).flatMap(day => day.blocks).find(block => block.id === selectedId) ?? null
@@ -3288,8 +4054,7 @@ window.__ModuleLoader__.load({
       }
       const onDragLeave = () => setOverKey(null)
 
-      const aiPrompt = `帮我把 ${cursor} 的日程排一下：先用 calendar_read 看 ${cursor} 各块的空闲情况和时段，`
-        + '再用 calendar_write 的 plan 只往空块里排，我自己已经排好的块和固定锚点不要动，有冲突就列出来给我。'
+      const aiPrompt = `帮我把 ${cursor} 的日程排一下：先用 calendar_read 看 ${cursor} 各块的空闲情况和时段，`        + '再用 calendar_write 的 plan 只往空块里排，我自己已经排好的块和固定锚点不要动，有冲突就列出来给我。'
         + '能挂到目标上的块用 goal_id 挂上；工作型目标按轮推进，一轮是否结束由我判断，不要替我推进。'
         + '今天如果运动会卡住了我，就在 body 里给我换个轻的，不要自己记完成。'
 
@@ -3490,17 +4255,21 @@ window.__ModuleLoader__.load({
               },
               onGoalUpdate: (payload, message) => act('goal_update', payload, message),
               onArchive: goal => act('goal_update', { goal_id: goal.id, archived: true }, '已归档目标'),
-              // The goal page keeps two overwritable snapshots and a dated timeline.
-              // It reports and undoes everything INSIDE its own drawer: the
-              // page-level notice sits under that drawer's mask, where a failed
-              // save would be invisible and an undo button could not be clicked.
-              // Each callback resolves to a plain boolean, because the drawer only
-              // needs "did it land", and `act` reports failure as a value.
-              onSnapshot: async payload => (await act('goal_update', payload)).ok,
-              onEntryAdd: async payload => (await act('goal_progress', payload)).ok,
-              onEntryEdit: async payload => (await act('goal_progress_edit', payload)).ok,
-              onEntryDelete: async payload => (await act('goal_progress_delete', payload)).ok,
-              onEntryRestore: async step => (await act(step.action, step.payload)).ok,
+              // The goal page is a notebook: two overwritable snapshots, an
+              // ordered idea shelf, and a dated timeline. It reports and undoes
+              // everything INSIDE its own drawer: the page-level notice sits under
+              // that drawer's mask, where a failed save would be invisible and an
+              // undo button could not be clicked. Each callback resolves to `true`
+              // on success, or `{ ok: false, error }` so the drawer can print the
+              // REAL reason instead of a generic "再点一次".
+              onSnapshot: async payload => report(await act('goal_update', payload)),
+              onEntryAdd: async payload => report(await act('goal_progress', payload)),
+              onEntryEdit: async payload => report(await act('goal_progress_edit', payload)),
+              onEntryDelete: async payload => report(await act('goal_progress_delete', payload)),
+              onEntryRestore: async step => report(await act(step.action, step.payload)),
+              onIdeaAdd: async payload => report(await act('goal_idea', payload)),
+              onIdeaEdit: async payload => report(await act('goal_idea_edit', payload)),
+              onIdeaDelete: async payload => report(await act('goal_idea_delete', payload)),
               // Boxes: filing a goal, and managing the shelf itself. Toggling is
               // the only box write the panel does without asking, because
               // expanding a box is a view choice, not a change to the goals.

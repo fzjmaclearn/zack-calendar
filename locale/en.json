@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Day calendar",
-    "description": "Day, week, and month calendar over six fixed daily blocks, with a focus timer in the left sidebar counting down the current block, an editable timestamped log in every block, and goals you can drop onto any date. Goals gather into collapsible boxes (a goal belongs to at most one box, and a loose goal still shows on the page), and each goal has its own page: two overwritable snapshots (current progress, current blockers) plus an append-only timeline of how it moved. The agent fills empty slots and reports your own blocks as conflicts instead of overwriting them.",
+    "description": "Day, week, and month calendar over six fixed daily blocks, with a focus timer in the left sidebar counting down the current block, an editable timestamped log in every block, and goals you can drop onto any date. Goals gather into collapsible boxes (a goal belongs to at most one box, and a loose goal still shows on the page), and each goal has its own notebook: two overwritable snapshots (current progress, current blockers), an idea shelf that keeps growing and can be reordered and marked used up, and an append-only timeline of how it moved — all of it markdown. The agent fills empty slots and reports your own blocks as conflicts instead of overwriting them.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -45,6 +45,14 @@ const MAX_RECORDS = 50
  * stuck) plus a bounded timeline of what moved since. The snapshot answers "now"
  * without reading history; the timeline answers "how did I get here" without the
  * snapshot having to grow into a diary.
+ *
+ * A third thing lives there too, and it is deliberately NOT either of the two:
+ * ideas. An idea is not a state ("where it stands" — overwritten) and not an
+ * event ("what moved" — dated, append-only); it is a claim on the future that
+ * stays valid until it is used up or dropped, and a single goal routinely holds
+ * a dozen. So ideas get their own shelf with their own order and their own
+ * done flag, instead of being pressed into the timeline where they would blur
+ * the history.
  */
 const MAX_GOAL_LOG = 60
 /**
@@ -53,7 +61,21 @@ const MAX_GOAL_LOG = 60
  * the day it is being planned. `progressLogTotal` reports what was elided.
  */
 const READ_GOAL_LOG = 12
+/** Ideas are short: the model reads all of them rather than a tail. */
+const READ_GOAL_IDEAS = 40
 const GOAL_ENTRY_KINDS = ['progress', 'blocker', 'note']
+/** A goal's idea shelf stays bounded like everything else, but generously. */
+const MAX_GOAL_IDEAS = 80
+const MAX_IDEA_BYTES = 4000
+
+/**
+ * Markdown is stored as the user typed it  -  never rendered, never normalized.
+ * The panel renders it on read; the Host only guards the size so one pasted
+ * document cannot bloat the calendar file.
+ */
+function markdown(value, limit = 4000) {
+  return typeof value === 'string' ? value.replace(/\r\n/g, '\n').slice(0, limit) : ''
+}
 
 /**
  * The daily rhythm the six slots mean in clock time.
@@ -174,9 +196,10 @@ function normalize(raw) {
     document.goals = raw.goals
       .filter(goal => goal !== null && typeof goal === 'object')
       .map(goal => {
-        goal.progress = text(goal.progress, 2000)
-        goal.blockers = text(goal.blockers, 2000)
+        goal.progress = markdown(goal.progress, MAX_IDEA_BYTES)
+        goal.blockers = markdown(goal.blockers, MAX_IDEA_BYTES)
         goal.progressLog = goalLogEntries(goal.progressLog)
+        goal.ideas = goalIdeas(goal.ideas)
         goal.progressUpdatedAt = isRecordTime(goal.progressUpdatedAt) ? goal.progressUpdatedAt : null
         goal.groupId = typeof goal.groupId === 'string' && goal.groupId.length > 0 ? goal.groupId : null
         goal.order = Number.isFinite(goal.order) ? goal.order : null
@@ -457,11 +480,37 @@ function publicGoalEntry(entry) {
   return { id: entry.id, at: entry.at, kind: entry.kind, text: entry.text, source: entry.source ?? 'user' }
 }
 
+/**
+ * An idea keeps whatever the user typed, including markdown and line breaks.
+ * Ordering is explicit (`order` grows upward), because the shelf is a scratch
+ * pad the user rearranges by hand, not a feed sorted by time.
+ */
+function goalIdeas(value) {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(idea => idea !== null && typeof idea === 'object')
+    .map((idea, index) => ({
+      id: typeof idea.id === 'string' ? idea.id : randomUUID(),
+      text: markdown(idea.text, MAX_IDEA_BYTES),
+      done: idea.done === true,
+      order: Number.isFinite(idea.order) ? idea.order : index,
+      at: isRecordTime(idea.at) ? idea.at : new Date().toISOString(),
+      source: idea.source === 'ai' ? 'ai' : 'user',
+    }))
+    .filter(idea => idea.text.trim().length > 0)
+    .slice(-MAX_GOAL_IDEAS)
+}
+
+function publicIdea(idea) {
+  return { id: idea.id, text: idea.text, done: idea.done === true, order: idea.order, at: idea.at, source: idea.source ?? 'user' }
+}
+
 /** Both snapshots and the timeline move to whichever goal is asked for. */
 function resetGoalProgress(goal) {
   goal.progress = ''
   goal.blockers = ''
   goal.progressLog = []
+  goal.ideas = []
   goal.progressUpdatedAt = null
 }
 
@@ -883,6 +932,7 @@ function publicBlock(block) {
 function publicGoal(goal) {
   const kind = isGoalKind(goal.kind) ? goal.kind : 'practice'
   const log = Array.isArray(goal.progressLog) ? goal.progressLog : []
+  const ideas = Array.isArray(goal.ideas) ? goal.ideas : []
   const base = {
     id: goal.id,
     title: goal.title,
@@ -895,6 +945,13 @@ function publicGoal(goal) {
     blockers: goal.blockers ?? '',
     progressUpdatedAt: isRecordTime(goal.progressUpdatedAt) ? goal.progressUpdatedAt : null,
     progressLog: log.slice(-MAX_GOAL_LOG).map(publicGoalEntry),
+    // Ideas are shelved separately from the timeline: a goal keeps many of them,
+    // and each one has its own order and its own "used up" flag. They travel in
+    // shelf order (lowest `order` on top), never in insertion order, so the panel
+    // and the model read the same arrangement the user dragged into place.
+    ideas: ideas.slice(-MAX_GOAL_IDEAS).map(publicIdea)
+      .sort((left, right) => left.order - right.order),
+    ideaOpen: ideas.filter(idea => idea.done !== true).length,
     // The card shows one line at rest, so the newest dated entry rides along.
     ...(log.length > 0 ? { lastProgress: publicGoalEntry(log[log.length - 1]) } : {}),
     // Filing: a goal sits in at most one box, and a loose goal stays on the page.
@@ -1080,12 +1137,17 @@ const RULES = {
     + 'finished (goal_update advance_round); never advance it because blocks were completed. A goal is a tag on blocks, '
     + 'not a task tree — do not create sub-goals.',
   goalProgress: 'A goal also has a progress page. progress and blockers are two overwritable snapshots (where it stands now, '
-    + 'what is stuck now); progressLog is a dated timeline of entries (kind "progress", "blocker", or "note"), read as '
-    + 'its most recent entries with progressLogTotal reporting the full count. Read both '
+    + 'what is stuck now) and accept markdown. progressLog is a dated timeline of entries (kind "progress", "blocker", or "note"), '
+    + 'read as its most recent entries with progressLogTotal reporting the full count. Read both '
     + 'before advising on a goal. Update a snapshot with goal_update (progress / blockers); append to the timeline with '
     + 'goal_progress; rewrite or remove an entry with goal_progress_edit / goal_progress_delete. The user has granted full '
     + 'access, so entries written by the user may be edited or deleted — still, do it only when the user asks, and prefer '
     + 'appending a new entry over rewriting history.',
+  goalIdeas: 'A goal also has an idea shelf: goal.ideas holds ideas for that goal (each with text as markdown, done, order, '
+    + 'and ideaOpen counting the ones not yet used up). An idea is NOT a progress entry and NOT a blocker: it is a claim on '
+    + 'the future, many can pile up, and one turning out useful does not close the others. Add one with goal_idea, mark it '
+    + 'used up / revive it / reorder it with goal_idea_edit (done, order), remove it with goal_idea_delete. Add an idea only '
+    + 'when the user asks, or file a thought they dictated; never move existing ideas into progressLog.',
   goalGroups: 'Goals can be filed into boxes (goalGroups). A goal has groupId: a box id, or null when it is loose on the '
     + 'page — being loose is a legitimate state, not an error. A goal belongs to at most one box, and a box holds both '
     + 'practice and work goals. Create/rename/reorder/delete boxes with goal_group_add / goal_group_update / '
@@ -1452,10 +1514,10 @@ function execute(document, request, caller) {
       resetGoalProgress(goal)
       // A goal can be created with its starting state already written down.
       if (request.progress !== undefined) {
-        goal.progress = text(request.progress, 2000)
+        goal.progress = markdown(request.progress, MAX_IDEA_BYTES)
         goal.progressUpdatedAt = new Date().toISOString()
       }
-      if (request.blockers !== undefined) goal.blockers = text(request.blockers, 2000)
+      if (request.blockers !== undefined) goal.blockers = markdown(request.blockers, MAX_IDEA_BYTES)
       if (kind === 'work') {
         goal.round = 1
         goal.rounds = roundsOf(request.rounds)
@@ -1491,10 +1553,10 @@ function execute(document, request, caller) {
       // The two snapshots are overwritten in place: they are "where it stands now",
       // not a log. Writing either one stamps the moment it was brought up to date.
       if (request.progress !== undefined) {
-        goal.progress = text(request.progress, 2000)
+        goal.progress = markdown(request.progress, MAX_IDEA_BYTES)
         goal.progressUpdatedAt = new Date().toISOString()
       }
-      if (request.blockers !== undefined) goal.blockers = text(request.blockers, 2000)
+      if (request.blockers !== undefined) goal.blockers = markdown(request.blockers, MAX_IDEA_BYTES)
       if (request.goal_kind !== undefined || request.kind !== undefined) {
         const asked = request.goal_kind ?? request.kind
         if (!isGoalKind(asked)) {
@@ -1632,8 +1694,8 @@ function execute(document, request, caller) {
       const id = String(request.goal_id ?? request.id ?? '')
       const goal = document.goals.find(candidate => candidate.id === id)
       if (goal === undefined) return { ok: false, code: 'not_found', message: 'goal not found' }
-      const body = text(request.text, 2000)
-      if (body.length === 0) return { ok: false, code: 'invalid_text', message: 'text is required for a progress entry' }
+      const body = markdown(request.text, MAX_IDEA_BYTES)
+      if (body.trim().length === 0) return { ok: false, code: 'invalid_text', message: 'text is required for a progress entry' }
       const asked = request.entry_kind ?? request.goal_entry_kind ?? request.kind
       if (asked !== undefined && !isGoalEntryKind(asked)) {
         return { ok: false, code: 'invalid_entry_kind', message: `entry kind must be one of ${GOAL_ENTRY_KINDS.join(', ')}` }
@@ -1668,8 +1730,8 @@ function execute(document, request, caller) {
       const log = Array.isArray(goal.progressLog) ? goal.progressLog : []
       const index = log.findIndex(entry => entry.id === String(request.entry_id ?? request.record_id ?? ''))
       if (index < 0) return { ok: false, code: 'not_found', message: 'progress entry not found' }
-      const body = text(request.text, 2000)
-      if (body.length === 0) return { ok: false, code: 'invalid_text', message: 'text is required for a progress entry' }
+      const body = markdown(request.text, MAX_IDEA_BYTES)
+      if (body.trim().length === 0) return { ok: false, code: 'invalid_text', message: 'text is required for a progress entry' }
       if (isGoalEntryKind(request.entry_kind ?? request.goal_entry_kind)) {
         log[index].kind = request.entry_kind ?? request.goal_entry_kind
       }
@@ -1690,6 +1752,69 @@ function execute(document, request, caller) {
       const [entry] = log.splice(index, 1)
       goal.progressLog = log
       return { ok: true, action, goal: publicGoal(goal), entry: publicGoalEntry(entry) }
+    }
+
+    case 'goal_idea': {
+      const id = String(request.goal_id ?? request.id ?? '')
+      const goal = document.goals.find(candidate => candidate.id === id)
+      if (goal === undefined) return { ok: false, code: 'not_found', message: 'goal not found' }
+      // `text` keeps its leading/trailing newlines only as far as the user typed
+      // them: an idea is prose (often markdown), not a label.
+      const body = markdown(request.text, MAX_IDEA_BYTES)
+      if (body.trim().length === 0) return { ok: false, code: 'invalid_text', message: 'text is required for an idea' }
+      const ideas = Array.isArray(goal.ideas) ? goal.ideas : []
+      // A new idea lands on top: the shelf is a scratch pad, and the freshest
+      // thought is the one being chewed on, so it takes the lowest order. An
+      // explicit `order` / `at` is what the panel's undo sends, so a restored idea
+      // returns to where it was instead of jumping to the top.
+      const idea = {
+        id: randomUUID(),
+        text: body,
+        done: request.done === true,
+        order: Number.isFinite(request.order)
+          ? request.order
+          : ideas.reduce((low, item) => Math.min(low, item.order), 0) - 1,
+        at: isRecordTime(request.at) ? request.at : new Date().toISOString(),
+        source: caller === 'agent' ? 'ai' : 'user',
+      }
+      ideas.push(idea)
+      goal.ideas = ideas.slice(-MAX_GOAL_IDEAS)
+      return { ok: true, action, goal: publicGoal(goal), idea: publicIdea(idea) }
+    }
+
+    case 'goal_idea_edit': {
+      const id = String(request.goal_id ?? request.id ?? '')
+      const goal = document.goals.find(candidate => candidate.id === id)
+      if (goal === undefined) return { ok: false, code: 'not_found', message: 'goal not found' }
+      const ideas = Array.isArray(goal.ideas) ? goal.ideas : []
+      const index = ideas.findIndex(idea => idea.id === String(request.idea_id ?? request.entry_id ?? ''))
+      if (index < 0) return { ok: false, code: 'not_found', message: 'idea not found' }
+      const body = request.text === undefined ? null : markdown(request.text, MAX_IDEA_BYTES)
+      if (body !== null && body.trim().length === 0) {
+        return { ok: false, code: 'invalid_text', message: 'an idea cannot be blanked' }
+      }
+      const previous = publicIdea(ideas[index])
+      if (body !== null) ideas[index].text = body
+      // `done` marks an idea as used up (adopted, or dropped): it leaves the live
+      // list but stays on the shelf, because "I already thought of that" is worth
+      // keeping. Editing the text never changes it.
+      if (request.done !== undefined) ideas[index].done = request.done === true
+      // Reordering is explicit; the panel sends the sibling it was dropped after.
+      if (Number.isFinite(request.order)) ideas[index].order = request.order
+      goal.ideas = ideas
+      return { ok: true, action, goal: publicGoal(goal), idea: publicIdea(ideas[index]), previous }
+    }
+
+    case 'goal_idea_delete': {
+      const id = String(request.goal_id ?? request.id ?? '')
+      const goal = document.goals.find(candidate => candidate.id === id)
+      if (goal === undefined) return { ok: false, code: 'not_found', message: 'goal not found' }
+      const ideas = Array.isArray(goal.ideas) ? goal.ideas : []
+      const index = ideas.findIndex(idea => idea.id === String(request.idea_id ?? request.entry_id ?? ''))
+      if (index < 0) return { ok: false, code: 'not_found', message: 'idea not found' }
+      const [idea] = ideas.splice(index, 1)
+      goal.ideas = ideas
+      return { ok: true, action, goal: publicGoal(goal), idea: publicIdea(idea) }
     }
 
     case 'pool_add': {
@@ -1934,7 +2059,7 @@ const READ_DESCRIPTION = [
   'today\'s prescribed movement (body) with this week\'s totals and the user\'s long-term aim,',
   'and the user\'s recent quick notes. A block may carry records: timestamped entries the user wrote',
   'inside that block (see rules.blockRecords). Each goal also carries its progress page (progress, blockers,',
-  'progressLog — see rules.goalProgress).',
+  'progressLog — see rules.goalProgress) and its idea shelf (ideas, ideaOpen — see rules.goalIdeas).',
   'Call this before planning; a plan that ignores occupied slots and due reviews wastes the user\'s day.',
 ].join(' ')
 
@@ -1948,6 +2073,7 @@ const WRITE_DESCRIPTION = [
   'closes a round, goal_done finishes it). pool_add/pool_take/pool_delete manage the backlog pool.',
   'A goal also keeps a progress page: progress and blockers are overwritable snapshots, and goal_progress appends a dated',
   'entry (kind "progress" / "blocker" / "note"). goal_progress_edit / goal_progress_delete rewrite or remove one entry.',
+  'goal_idea adds an idea to a goal, goal_idea_edit marks it used up (done) / rewrites / reorders it, goal_idea_delete drops it.',
   'Goals can be filed into boxes: goal_group_add / goal_group_update / goal_group_delete / goal_group_order manage the',
   'boxes, and goal_update group_id moves a goal between them (null leaves it loose). A box holds both kinds of goal.',
   'body_done records today\'s prescribed movement as done (or undone); body_goal sets the long-term aim.',
@@ -2039,6 +2165,10 @@ export function apply(ctx) {
           ...goal,
           progressLog: goal.progressLog.slice(-READ_GOAL_LOG),
           progressLogTotal: goal.progressLog.length,
+          // Ideas are short and individually meaningful, so the model reads them
+          // all; the count says how many hold up under the cap.
+          ideas: goal.ideas.slice(-READ_GOAL_IDEAS),
+          ideasTotal: goal.ideas.length,
         }))
         return { changed, value: { ...state, goals, rules: RULES } }
       })
@@ -2056,6 +2186,7 @@ export function apply(ctx) {
           type: 'string',
           enum: ['plan', 'move', 'add', 'edit', 'delete', 'complete', 'reopen', 'review_done',
             'goal_add', 'goal_update', 'goal_progress', 'goal_progress_edit', 'goal_progress_delete',
+            'goal_idea', 'goal_idea_edit', 'goal_idea_delete',
             'goal_group_add', 'goal_group_update', 'goal_group_delete', 'goal_group_order',
             'pool_add', 'pool_take', 'pool_delete', 'routine_add', 'routine_delete',
             'body_done', 'body_goal', 'note_add', 'note_topic', 'note_delete', 'collection_add', 'collection_delete',
@@ -2083,7 +2214,7 @@ export function apply(ctx) {
         block_id: { type: 'string', description: 'Target block for move/edit/delete/complete/reopen/record_add/record_edit/record_delete.' },
         record_id: { type: 'string', description: 'action=record_edit/record_delete: the block record to change or remove.' },
         review_id: { type: 'string', description: 'Target review for review_done.' },
-        goal_id: { type: 'string', description: 'Target goal for goal_update / goal_progress / goal_progress_edit / goal_progress_delete; the goal to attach where a block or pool item is created.' },
+        goal_id: { type: 'string', description: 'Target goal for goal_update / goal_progress / goal_progress_edit / goal_progress_delete / goal_idea / goal_idea_edit / goal_idea_delete; the goal to attach where a block or pool item is created.' },
         group_id: {
           type: 'string',
           description: 'Goal box: action=goal_add files the new goal into it; action=goal_update moves the goal there, or null/" " leaves it loose. action=goal_group_update/goal_group_delete target the box.',
@@ -2118,11 +2249,19 @@ export function apply(ctx) {
         },
         progress: {
           type: 'string',
-          description: 'action=goal_add/goal_update: overwrite the goal\'s "where it stands now" snapshot (empty string clears it).',
+          description: 'action=goal_add/goal_update: overwrite the goal\'s "where it stands now" snapshot (empty string clears it). Markdown is kept as typed.',
         },
         blockers: {
           type: 'string',
-          description: 'action=goal_add/goal_update: overwrite the goal\'s "what is stuck now" snapshot (empty string clears it).',
+          description: 'action=goal_add/goal_update: overwrite the goal\'s "what is stuck now" snapshot (empty string clears it). Markdown is kept as typed.',
+        },
+        idea_id: {
+          type: 'string',
+          description: 'action=goal_idea_edit/goal_idea_delete: the idea to change or remove.',
+        },
+        done: {
+          type: 'boolean',
+          description: 'action=goal_idea/goal_idea_edit: whether the idea is used up (true) or back on the live shelf (false).',
         },
         entry_id: {
           type: 'string',
@@ -2149,7 +2288,7 @@ export function apply(ctx) {
           description: 'action=body_done: "light" when the user did the shorter alternative.',
         },
         note_id: { type: 'string', description: 'action=note_delete/note_topic: the note to change or remove.' },
-        text: { type: 'string', description: 'action=note_add, record_add/record_edit, goal_progress/goal_progress_edit text, or action=body_goal long-term aim.' },
+        text: { type: 'string', description: 'action=note_add, record_add/record_edit, goal_progress/goal_progress_edit/goal_idea/goal_idea_edit text, or action=body_goal long-term aim.' },
         note_kind: {
           type: 'string',
           enum: NOTE_KINDS,
