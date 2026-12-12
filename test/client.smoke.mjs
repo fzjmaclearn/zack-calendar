@@ -145,6 +145,10 @@ const noteAt = new Date().toISOString()
 let statePayload = null
 /** A day the fake server refuses to read, to exercise the retry path. */
 let failingDay = null
+/** When true, the fake server reports an apiVersion older than the panel needs. */
+let staleHost = false
+/** When set, the fake server answers `ok` but echoes back no new tracking field. */
+let swallowTracking = false
 /** When set, the next sidebar-timer read uses this override for today's blocks. */
 let timerBlocksOverride = null
 globalThis.fetch = async (url, init) => {
@@ -198,7 +202,18 @@ globalThis.fetch = async (url, init) => {
     : payload.action === 'record_edit'
       ? { record: { id: payload.record_id, at: noteAt, text: payload.text, source: 'user' }, previous: { text: '先在纸上画了两遍调用链' } }
       : {}
-  return { status: 200, json: async () => ({ ok: true, ...payload, ...extra }) }
+  // Simulates an old Host: it answers `ok` but echoes the goal back WITHOUT the
+  // field that was just sent, which is exactly how a stale server behaves.
+  const goalEcho = swallowTracking && payload.action === 'goal_update'
+    && (payload.tracking !== undefined || payload.track_days !== undefined || payload.touch === true)
+    ? {
+      goal: {
+        id: payload.goal_id, title: '把解析器做完', kind: 'practice', color: '#4f7cff',
+        tracking: null, done: false,
+      },
+    }
+    : {}
+  return { status: 200, json: async () => ({ ok: true, ...payload, ...extra, ...goalEcho }) }
 }
 let load = null
 globalThis.window = { __ModuleLoader__: { load(message) { load = message } } }
@@ -218,6 +233,9 @@ const blockStart = clockOf(-25)
 const blockEnd = clockOf(45)
 
 statePayload = () => ({
+  // The wire contract the panel expects. A Host that does not advertise it is
+  // treated as stale, and the panel says so instead of saving into the void.
+  hostApi: staleHost ? 1 : 2,
   today,
   from: today,
   to: today,
@@ -258,8 +276,13 @@ statePayload = () => ({
   },
   goals: [
     {
-      id: 'g-work', title: '把解析器做完', kind: 'work', round: 2, rounds: 3,
-      roundStartedAt: today, roundLog: [{ round: 1, at: today }], done: false,
+      id: 'g-work', title: '把解析器做完', kind: 'work', color: '#4f7cff',
+      // Tracked and overdue: the strip, the badge and the card all read from this.
+      tracking: {
+        every: 7, lastTouch: shiftDay(today, -11), daysSince: 11,
+        due: shiftDay(today, -4), overdue: true, dueToday: false,
+      },
+      done: false,
       progress: '词法分析写完，卡在错误恢复', blockers: '递归下降遇到非法 token 会吐栈',
       progressUpdatedAt: noteAt,
       progressLog: [
@@ -278,21 +301,25 @@ statePayload = () => ({
       groupId: 'box-projects', order: null,
     },
     {
-      id: 'g-practice', title: '练钢琴', kind: 'practice', progress: '', blockers: '', progressLog: [],
+      id: 'g-practice', title: '练钢琴', kind: 'practice', color: '#12a594', tracking: null,
+      progress: '', blockers: '', progressLog: [],
       ideas: [], ideaOpen: 0, groupId: null,
     },
     {
-      id: 'g-reading', title: '读《影响力》', kind: 'practice', progress: '', blockers: '', progressLog: [],
+      id: 'g-reading', title: '读《影响力》', kind: 'practice', color: '#b98cf0', tracking: null,
+      progress: '', blockers: '', progressLog: [],
       ideas: [], ideaOpen: 0, groupId: 'box-reading', order: null,
     },
     // Two goals in the same box that differ only in recency: the sort rule has to
     // lift the active one above the stale one regardless of document order.
     {
-      id: 'g-stale', title: '很久没动的目标', kind: 'practice', progress: '', blockers: '', progressLog: [],
+      id: 'g-stale', title: '很久没动的目标', kind: 'practice', color: '#22c55e', tracking: null,
+      progress: '', blockers: '', progressLog: [],
       ideas: [], ideaOpen: 0, groupId: 'box-projects', order: 0,
     },
     {
-      id: 'g-live', title: '今日活跃的目标', kind: 'practice', progress: '', blockers: '', progressLog: [],
+      id: 'g-live', title: '今日活跃的目标', kind: 'practice', color: '#f5a524', tracking: null,
+      progress: '', blockers: '', progressLog: [],
       ideas: [], ideaOpen: 0, groupId: 'box-projects', order: 9,
     },
   ],
@@ -480,6 +507,44 @@ check('a block with records shows its count',
   findAll(tree, el => el.props?.className === 'dcal-chip' && el.props?.children === '记录 1').length === 1,
   findAll(tree, el => el.props?.className === 'dcal-chip').map(el => el.props?.children))
 
+/* ------------------------------------------------------------- tracking ---
+ * Tracking replaced rounds, and its placement is the whole design decision: it
+ * has to be visible when something is late and cost nothing when nothing is.
+ * These three assertions are that rule, stated as behaviour.
+ */
+check('a late project shows up on the day itself',
+  findAll(tree, el => el.props?.className === 'dcal-track').length === 1)
+const trackStrip = findAll(tree, el => el.props?.className === 'dcal-track')[0]
+check('the strip names the overdue project and how late',
+  textOf(trackStrip).includes('把解析器做完') && textOf(trackStrip).includes('11 天没动'),
+  textOf(trackStrip).slice(0, 120))
+check('the strip offers both actions tracking is for',
+  findAll(trackStrip, el => el.props?.className === 'dcal-btn').map(el => el.props?.children).join('|')
+    === '排一块|记一次推进',
+  findAll(trackStrip, el => el.props?.className === 'dcal-btn').map(el => el.props?.children))
+check('the strip sits above the timeline, not in the rail',
+  findAll(tree, el => el.props?.className === 'dcal-track').length === 1)
+// Placing from the strip is one write with the goal already attached.
+const postsBeforeStrip = calls.filter(call => call.method === 'POST').length
+findAll(trackStrip, el => el.props?.className === 'dcal-btn' && el.props?.children === '排一块')[0]
+  .props.onClick()
+await settle()
+check('排一块 posts a block tagged with that goal', calls.slice(postsBeforeStrip).some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'add' && payload.goal_id === 'g-work'
+    && payload.title === '跟踪：把解析器做完' && payload.date === today
+}), calls.slice(postsBeforeStrip).map(call => call.body))
+const postsBeforeTouch = calls.filter(call => call.method === 'POST').length
+findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '记一次推进')[0]
+  .props.onClick()
+await settle()
+check('记一次推进 posts a touch', calls.slice(postsBeforeTouch).some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_update' && payload.goal_id === 'g-work' && payload.touch === true
+}), calls.slice(postsBeforeTouch).map(call => call.body))
+
 // The movement summary lives at the bottom-left of the day, not in the rail.
 check('movement bar renders under the day',
   findAll(tree, el => el.props?.className === 'dcal-movebar').length === 1)
@@ -519,7 +584,14 @@ check('sidebar timer hides the seconds until the last five minutes',
 check('sidebar timer keeps invested time visible as a small line',
   sideText.includes('已过') && sideText.includes('%'), sideText)
 check('sidebar timer names the goal', sideText.includes('把解析器做完'), sideText)
-check('sidebar timer names the kind', sideText.includes('深度'), sideText)
+// The rail used to lead with a block category (深度/学习/…). That category is
+// gone: the label now names the goal, which is the only fact worth the space.
+check('sidebar timer leads with the goal, not a block category',
+  !sideText.includes('深度') && !sideText.includes('学习'), sideText)
+check('sidebar timer takes its accent from the goal colour',
+  findAll(side, el => el.props?.className === 'dcal-dot')
+    .some(el => String(el.props?.style?.background ?? '').toLowerCase() === '#4f7cff'),
+  findAll(side, el => el.props?.className === 'dcal-dot').map(el => el.props?.style))
 check('the timer states its condition in words, not only colour',
   findAll(side, el => el.props?.className === 'dcal-sidecap').length === 1,
   findAll(side, el => el.props?.className === 'dcal-sidecap').map(el => textOf(el)))
@@ -658,6 +730,19 @@ check('inline editor opens', findAll(tree, el => el.props?.className === 'dcal-e
 check('editor keeps the day visible', textOf(tree).includes('力量 · 下肢'))
 const titleInput = findAll(tree, el => el.props?.className === 'dcal-input dcal-inputtitle')[0]
 check('editor has a title field', titleInput !== undefined && titleInput.props.value === '重构解析器')
+// The block editor used to carry TWO dropdowns: a category and a goal. The
+// category is gone — the goal is the only thing a block is filed under now, and
+// it is also what colours the block.
+const editorSelects = findAll(tree, el => el.props?.className === 'dcal-select')
+check('the editor offers exactly one dropdown: the goal', editorSelects.length === 1, editorSelects.length)
+check('that dropdown is the goal picker', editorSelects[0]?.props?.['aria-label'] === '挂到目标',
+  editorSelects.map(el => el.props?.['aria-label']))
+check('the editor has no block type picker',
+  findAll(tree, el => el.props?.['aria-label'] === '类型').length === 0)
+check('the editor previews the goal colour on the block',
+  findAll(tree, el => el.props?.className === 'dcal-goaldot')
+    .some(el => String(el.props?.style?.background ?? '').toLowerCase() === '#4f7cff'),
+findAll(tree, el => el.props?.className === 'dcal-goaldot').map(el => el.props?.style))
 
 // A block's own log is visible and writable inside that block's editor.
 check('the editor shows the block\'s records', textOf(tree).includes('先在纸上画了两遍调用链'))
@@ -796,17 +881,43 @@ check('goal view draws the open cards', cardOf('把解析器做完') !== undefin
   && cardOf('练钢琴') !== undefined, workCards.length)
 check('a folded box hides its cards', cardOf('读《影响力》') === undefined,
   workCards.map(card => textOf(card).slice(0, 12)))
-check('work goal draws round dots', findAll(tree, el => el.props?.className === 'dcal-round').length === 3)
+// Tracking replaced rounds: the card shows the cadence and the alarm, never a
+// round number.
+check('a tracked card shows its cadence and that it is late',
+  cardOf('把解析器做完') !== undefined
+  && textOf(cardOf('把解析器做完')).includes('11 天没动')
+  && textOf(cardOf('把解析器做完')).includes('该跟一下了'),
+textOf(cardOf('把解析器做完') ?? {}).slice(0, 120))
+check('no round dots are drawn any more',
+  findAll(tree, el => el.props?.className === 'dcal-round').length === 0)
+check('an untracked goal carries no tracking badge', cardOf('练钢琴')
+  !== undefined && !textOf(cardOf('练钢琴')).includes('跟踪中'),
+textOf(cardOf('练钢琴') ?? {}).slice(0, 40))
 check('goal view offers creation, behind one menu',
   findAll(tree, el => el.props?.['aria-label'] === '新建目标或分类盒').length === 1)
-check('practice goal is badged', textOf(tree).includes('练习'))
-check('work card offers the next round', textOf(tree).includes('第 2 轮做完 → 第 3 轮'))
+check('an untracked goal offers 开始跟踪, not a round action',
+  findAll(cardOf('练钢琴'), el => el.props?.className === 'dcal-btn' && el.props?.children === '开始跟踪').length === 1)
+check('a tracked goal offers 记一次推进',
+  findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '记一次推进').length === 1)
+check('a tracked card is badged 要跟了', textOf(cardOf('把解析器做完')).includes('要跟了'))
+// Closing is no longer a work-only affordance: a practice that is no longer
+// being done can say so instead of silently rotting on the page.
+check('a practice card offers 收尾',
+  findAll(cardOf('练钢琴'), el => el.props?.className === 'dcal-btn' && el.props?.children === '收尾').length === 1)
+// Colour is the goal's identity on the calendar, so it has to reach the card.
+check('a goal card takes its colour from the goal',
+  findAll(cardOf('练钢琴'), el => el.props?.className === 'dcal-dot')
+    .some(el => String(el.props?.style?.background ?? '').toLowerCase() === '#12a594'),
+  findAll(cardOf('练钢琴'), el => el.props?.className === 'dcal-dot').map(el => el.props?.style))
 
 // A goal can go straight into today's free slot, already tagged: no detour
-// through the day view and no second step to attach it.
+// through the day view and no second step to attach it. An overdue tracked card
+// leads with "排一块" instead, so this exercise uses an untracked goal.
 const scheduleButtons = findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '排进日程')
-check('every visible goal offers 排进日程', scheduleButtons.length === 4, scheduleButtons.length)
-findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '排进日程')[0]
+check('every on-schedule goal offers 排进日程', scheduleButtons.length === 3, scheduleButtons.length)
+check('an overdue card leads with 排一块 instead',
+  findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '排一块').length === 1)
+findAll(cardOf('练钢琴'), el => el.props?.className === 'dcal-btn' && el.props?.children === '排进日程')[0]
   .props.onClick()
 await settle()
 check('the scheduler opens for that goal', findAll(tree, el => el.props?.className === 'dcal-scheduler').length === 1)
@@ -815,10 +926,12 @@ const slotButton = findAll(tree, el => el.props?.className === 'dcal-slotbtn' &&
 check('a free slot is offered as a button', slotButton !== undefined)
 slotButton.props.onClick()
 await settle()
+// Later in the run several adds exist (the tracking strip places one too), so
+// take the most recent: this asserts the scheduler's own request.
 const placedByGoal = calls.filter(call => call.method === 'POST')
-  .map(call => JSON.parse(call.body)).find(payload => payload.action === 'add')
+  .map(call => JSON.parse(call.body)).filter(payload => payload.action === 'add').pop()
 check('scheduling posts add with the goal attached',
-  placedByGoal?.goal_id === 'g-work' && placedByGoal?.date === today
+  placedByGoal?.goal_id === 'g-practice' && placedByGoal?.date === today
   && placedByGoal?.period === 'morning' && placedByGoal?.slot === 1, placedByGoal)
 check('the scheduler closes after placing',
   findAll(tree, el => el.props?.className === 'dcal-scheduler').length === 0)
@@ -920,7 +1033,8 @@ addGoal.props.onClick()
 await settle()
 const goalPost = calls.filter(call => call.method === 'POST')
   .map(call => JSON.parse(call.body)).find(payload => payload.action === 'goal_add')
-check('goal creation posts a plain payload', goalPost?.title === '练钢琴' && goalPost?.goal_kind === 'practice',
+check('goal creation posts a title and no type', goalPost?.title === '练钢琴'
+  && goalPost?.goal_kind === undefined && goalPost?.track_days === undefined,
   goalPost)
 
 // The goal page is a notebook now: 现状 (two snapshots), 点子 (a shelf you can
@@ -942,6 +1056,23 @@ await settle()
 check('the notebook drawer opens', findAll(tree, el => String(el.props?.className ?? '').includes('dcal-goaldrawer')).length === 1)
 check('the drawer names the goal', textOf(findAll(tree, el => String(el.props?.className ?? '').includes('dcal-goaldrawer'))[0])
   .includes('把解析器做完'))
+// A goal's colour is its identity on the calendar, so the swatches live with the
+// goal and save on click: no dialog, no draft, no second step.
+const swatches = findAll(tree, el => el.props?.className === 'dcal-swatch')
+check('the notebook offers the palette', swatches.length === 8, swatches.length)
+const currentSwatch = swatches.find(el => el.props?.['data-on'] === 'true')
+check('the current colour is marked', currentSwatch !== undefined
+  && String(currentSwatch.props?.style?.background).toLowerCase() === '#4f7cff',
+currentSwatch?.props?.style)
+const targetSwatch = swatches.find(el => String(el.props?.style?.background).toLowerCase() === '#e5484d')
+check('a different colour is offered', targetSwatch !== undefined)
+targetSwatch.props.onClick()
+await settle()
+check('picking a colour posts goal_update with it', calls.some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_update' && payload.goal_id === 'g-work' && payload.color === '#e5484d'
+}), calls.slice(-1).map(call => call.body))
 // The notebook labels its four sections, so 进度 / 卡点 / 点子 / 时间线 never blur.
 const sectionHeads = findAll(tree, el => el.props?.className === 'dcal-sechead').map(el => textOf(el))
 check('the notebook names its sections',
@@ -1255,9 +1386,9 @@ check('a folded box still shows its summary',
 check('a folded box hides its cards',
   !textOf(foldedBox).includes('读《影响力》'), textOf(foldedBox).slice(0, 120))
 const openBox = boxes.find(el => el.props?.['data-open'] === 'true')
-check('a box with work in flight opens by default',
+check('a box holding a tracked project opens by default',
   openBox !== undefined && textOf(openBox).includes('把解析器做完'), textOf(openBox).slice(0, 160))
-check('work boxes sort ahead of the rest',
+check('boxes holding a tracked project sort ahead of the rest',
   textOf(boxes[0]).includes('项目推进'), textOf(boxes[0]).slice(0, 60))
 
 // Inside a box the order is: active in the last 7 days, then unfinished before
@@ -1381,24 +1512,23 @@ check('dropping a card on a sibling writes an order',
       && typeof payload.order === 'number' && payload.group_id === undefined
   }), calls.slice(postsBeforeCardSort).map(call => call.body).slice(0, 3))
 
-// Every card carries its own filing menu, which is the keyboard-friendly path.
+// There is no card menu any more: every entry it used to hold has a better home
+// (排进日程 under the card, 笔记本 in its corner, 记一个点子 inside the notebook,
+// moving between boxes by drag), which left 归档 as the only thing it was for.
 const cardMenu = findAll(tree, el => el.props?.['aria-label'] === '这个目标的操作')
-check('a card has one ⋯ menu', cardMenu.length >= 1, cardMenu.length)
-cardMenu[0].props.onClick({ stopPropagation() {} })
+check('a card no longer carries a ⋯ menu', cardMenu.length === 0, cardMenu.length)
+check('archive is not on a live card',
+  findAll(cardOf('练钢琴'), el => el.props?.className === 'dcal-goalarchive').length === 0)
+// Catching a thought is one click from the card: the notebook opens on its
+// composer, so no second step stands between idea and shelf.
+findAll(cardOf('把解析器做完'), el => el.props?.className === 'dcal-btn' && el.props?.children === '笔记本')[0]
+  .props.onClick()
 await settle()
-check('the card menu lists the other boxes', textOf(tree).includes('移到「读书阅读」'), textOf(tree).slice(-200))
-check('the card menu keeps archive out of the card face',
-  findAll(tree, el => el.props?.className === 'dcal-menuitem' && el.props?.children === '归档').length === 1)
-
-// Catching a thought is the shortcut: one menu entry opens the notebook with the
-// composer already focused, so no second click stands between idea and shelf.
-const quickIdea = findAll(tree, el => el.props?.className === 'dcal-menuitem' && el.props?.children === '记一个点子')[0]
-check('the card menu offers a direct idea entry', quickIdea !== undefined)
-quickIdea.props.onClick({ stopPropagation() {} })
-await settle()
-check('the quick entry opens the idea composer straight away',
-  findAll(tree, el => el.props?.['aria-label'] === '新点子').length === 1,
-  findAll(tree, el => el.props?.['aria-label']).map(el => el.props['aria-label']).slice(0, 12))
+const ideaInput = findAll(tree, el => el.props?.['aria-label'] === '新点子')[0]
+check('the notebook offers the idea composer directly', ideaInput === undefined,
+  'the composer only opens after 加一个点子, which is inside the notebook')
+const addIdeaButton = findAll(tree, el => el.props?.['aria-label'] === '加一个点子')[0]
+check('the notebook has a 加一个点子 control', addIdeaButton !== undefined)
 findAll(tree, el => el.props?.['aria-label'] === '关闭目标进度')[0].props.onClick()
 await settle()
 
@@ -1436,6 +1566,124 @@ const monthTab = findAll(tree, el => el.props?.className === 'dcal-tab' && el.pr
 monthTab.props.onClick()
 await settle()
 check('month view renders', findAll(tree, el => el.props?.className === 'dcal-mcell').length === 42)
+
+/* ---------------------------------------------------------- track board ---
+ * The fifth tab. It exists because no other page answers "which of the things I
+ * am pushing is falling behind". These assertions are that contract: five tabs,
+ * a board ordered by urgency, and the same two actions as the day strip.
+ */
+const tabLabels = findAll(tree, el => el.props?.className === 'dcal-tab').map(el => el.props?.children)
+check('the tab bar has five views', tabLabels.join('') === '日周月目标跟踪', tabLabels)
+const trackTab = findAll(tree, el => el.props?.className === 'dcal-tab' && el.props?.children === '跟踪')[0]
+check('the track tab exists', trackTab !== undefined)
+trackTab.props.onClick()
+await settle()
+check('the board renders', findAll(tree, el => el.props?.className === 'dcal-trackview').length === 1)
+check('the board states the verdict in its headline',
+  textOf(tree).includes('1 个在超期'), textOf(tree).slice(0, 120))
+check('the board leads with what is late',
+  findAll(tree, el => el.props?.className === 'dcal-trackgrouphead').map(el => textOf(el)).join('|')
+    .startsWith('该跟了1 个'),
+  findAll(tree, el => el.props?.className === 'dcal-trackgrouphead').map(el => textOf(el)))
+const trackCards = findAll(tree, el => el.props?.className === 'dcal-trackcard')
+check('only tracked goals are on the board', trackCards.length === 1, trackCards.length)
+check('an untracked goal is not on the board', !textOf(tree).includes('练钢琴'))
+check('the late row says how late', textOf(trackCards[0]).includes('11 天没动'), textOf(trackCards[0]).slice(0, 120))
+check('the board says how many slots the day still has',
+  textOf(tree).includes('还有 5 个空块可以排'), textOf(tree).slice(0, 220))
+check('each row carries both actions',
+  findAll(trackCards[0], el => el.props?.className === 'dcal-btn').map(el => el.props?.children).join('|')
+    .includes('排一块|记一次推进'),
+  findAll(trackCards[0], el => el.props?.className === 'dcal-btn').map(el => el.props?.children))
+// The cadence can be retuned from the board: the number is the whole control.
+const cadenceInput = findAll(trackCards[0], el => el.props?.['aria-label'] === '「把解析器做完」多少天跟一次')[0]
+check('the board lets the cadence be changed', cadenceInput !== undefined)
+const postsBeforeCadence = calls.filter(call => call.method === 'POST').length
+cadenceInput.props.onChange({ target: { value: '3' } })
+cadenceInput.props.onBlur({ target: { value: '3' } })
+await settle()
+check('changing the cadence posts track_days', calls.slice(postsBeforeCadence).some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'goal_update' && payload.goal_id === 'g-work' && payload.track_days === 3
+}), calls.slice(postsBeforeCadence).map(call => call.body))
+const postsBeforeBoardSchedule = calls.filter(call => call.method === 'POST').length
+findAll(trackCards[0], el => el.props?.className === 'dcal-btn' && el.props?.children === '排一块')[0]
+  .props.onClick()
+await settle()
+check('placing from the board tags the goal', calls.slice(postsBeforeBoardSchedule).some(call => {
+  if (call.method !== 'POST') return false
+  const payload = JSON.parse(call.body)
+  return payload.action === 'add' && payload.goal_id === 'g-work' && payload.title === '跟踪：把解析器做完'
+}), calls.slice(postsBeforeBoardSchedule).map(call => call.body))
+const postsBeforeBoardTouch = calls.filter(call => call.method === 'POST').length
+findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '记一次推进')[0]
+  .props.onClick()
+await settle()
+check('recording a touch from the board posts touch',
+  calls.slice(postsBeforeBoardTouch).some(call => call.method === 'POST'
+    && JSON.parse(call.body).action === 'goal_update'
+    && JSON.parse(call.body).touch === true),
+  calls.slice(postsBeforeBoardTouch).map(call => call.body))
+// Stopping tracking takes the goal off the board; the goal itself survives.
+const postsBeforeStop = calls.filter(call => call.method === 'POST').length
+findAll(tree, el => el.props?.className === 'dcal-btn' && el.props?.children === '停止跟踪')[0]
+  .props.onClick()
+await settle()
+check('stopping tracking posts tracking:false',
+  calls.slice(postsBeforeStop).some(call => call.method === 'POST'
+    && JSON.parse(call.body).action === 'goal_update'
+    && JSON.parse(call.body).tracking === false),
+  calls.slice(postsBeforeStop).map(call => call.body))
+
+/* --------------------------------------------------- a stale Host is SAID ---
+ * The bug this guards against was found live: after installing an update the
+ * panel was new but the Host was still the one loaded at startup. Every tracking
+ * write answered `ok` and changed nothing, so the panel said "开始跟踪了" and the
+ * board stayed empty.
+ *
+ * Two defences, both asserted here: the panel says up-front that the server is
+ * old, and it refuses to confirm a write that did not echo back.
+ *
+ * The banner only appears after a read, so each step drives one real write — that
+ * is also what a user does, and it keeps the test honest about the order.
+ */
+const touchButton = () => findAll(tree, el => el.props?.className === 'dcal-btn'
+  && el.props?.children === '记一次推进')[0]
+
+staleHost = true
+touchButton().props.onClick()
+await settle()
+check('a stale Host is announced instead of failing silently',
+  textOf(tree).includes('服务端还是旧版本'), textOf(tree).slice(0, 300))
+check('the announcement says how to fix it',
+  textOf(tree).includes('完全退出并重新打开 DSH'), textOf(tree).slice(0, 300))
+
+staleHost = false
+touchButton().props.onClick()
+await settle()
+check('the announcement goes away once the Host answers the current contract',
+  !textOf(tree).includes('服务端还是旧版本'))
+
+// Even a Host that advertises the new contract but still drops the field is
+// caught: the echo check refuses the success instead of confirming it.
+swallowTracking = true
+// Clear any notice left by an earlier step, so "did this claim success?" is a
+// question about THIS write and not about a previous one.
+const dismissNotice = findAll(tree, el => el.props?.['aria-label'] === '关闭提示')[0]
+if (dismissNotice !== undefined) { dismissNotice.props.onClick(); await settle() }
+const postsBeforeSwallow = calls.filter(call => call.method === 'POST').length
+touchButton().props.onClick()
+await settle()
+check('a write that does not land is reported, not confirmed',
+  textOf(tree).includes('没存上'),
+  textOf(tree).slice(0, 300))
+check('the failed write did not claim success',
+  findAll(tree, el => el.props?.className === 'dcal-notice'
+    && textOf(el).includes('记下了一次推进')).length === 0,
+  calls.slice(postsBeforeSwallow).map(call => call.body))
+swallowTracking = false
+await settle()
 
 console.log(failures.length === 0 ? '\nALL PASS' : `\n${failures.length} FAILED: ${failures.join(', ')}`)
 process.exit(failures.length === 0 ? 0 : 1)

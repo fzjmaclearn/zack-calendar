@@ -26,17 +26,45 @@ const PERIODS = ['morning', 'afternoon', 'evening']
 const SLOT_INDEXES = [0, 1]
 const KINDS = ['deep', 'learn', 'review', 'relax', 'body', 'admin']
 /**
- * Two kinds of goal, because they answer different questions.
+ * Goals do not advance in "rounds" any more. Nobody knows how many rounds a
+ * piece of work will take, and nobody cares which round they are in; what they
+ * care about is whether the thing is still being pushed forward.
  *
- * `practice` is open-ended — piano, English, a sport. The question is whether it
- * keeps happening, so completions, days, and streaks are the honest measure.
- * `work` is a deliverable that advances in rounds — a piece of work iterated on
- * until it ships. Its question is "which round am I in, and did the round close",
- * and the round closes only when the user says so.
+ * So the one property that separates a project from a habit is TRACKING: a goal
+ * that carries an expected interval between touches ("every 7 days"). A tracked
+ * goal knows when it was last touched and therefore whether it is overdue; an
+ * untracked goal is simply looked at on the calendar.
+ *
+ * `kind` survives as a derived label (`work` when tracked) so older readers and
+ * older files keep working; nothing is measured by it any more.
  */
 const GOAL_KINDS = ['practice', 'work']
-const MAX_ROUNDS = 99
+/** How often a tracked goal expects a touch. Bounded: a year is not a cadence. */
+const MAX_TRACK_DAYS = 90
+const DEFAULT_TRACK_DAYS = 7
+/**
+ * A goal owns the only colour that matters on the page: the block it is tagged
+ * to borrows it. New goals used to take the next unused entry of a fixed
+ * 8-colour palette, which ran out quickly and made the ninth goal a repeat of
+ * the first. They now get a generated colour instead, so nothing has to be
+ * picked by hand — and the generation still keeps goals apart, because two
+ * projects that share a colour are two projects you cannot tell apart.
+ */
+const GOAL_PALETTE = ['#4f7cff', '#12a594', '#b98cf0', '#22c55e', '#f5a524', '#ef5da8', '#e5484d', '#8b8f98']
+/** Keep generated colours in a band that stays readable on a light and dark skin. */
+const COLOR_SATURATION = 0.62
+const COLOR_LIGHTNESS = 0.54
+/** Below this hue distance (degrees) two goals read as "the same colour". */
+const MIN_HUE_GAP = 26
 const REVIEW_GAPS = [2, 2, 4]
+/**
+ * The wire contract between this Host and its Client half. They are shipped as one
+ * package, but the Host is loaded once at startup while the Client bundle is
+ * re-read on reload — so a panel can be NEWER than the server it talks to, and a
+ * request the new panel sends may be silently ignored by the old code. Advertising
+ * the version lets the panel say "restart DSH" instead of pretending it saved.
+ */
+const HOST_API = 2
 const MAX_BODY_BYTES = 256 * 1024
 /** A block's own log stays short: the latest entries, not an unbounded diary. */
 const MAX_RECORDS = 50
@@ -144,15 +172,123 @@ function isGoalKind(value) {
   return GOAL_KINDS.includes(value)
 }
 
-/** A planned round count: 2..99, anything else means "no fixed total". */
-function roundsOf(value) {
-  const count = Number(value)
-  return Number.isInteger(count) && count >= 2 && count <= MAX_ROUNDS ? count : null
+/**
+ * A colour is stored, not derived: the panel paints the block with exactly the
+ * goal's colour, so a hand-edited file must not be able to inject a broken one.
+ */
+function isColor(value) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
 }
 
-function roundOf(goal) {
-  const value = goal.round
-  return Number.isInteger(value) && value >= 1 && value <= MAX_ROUNDS ? value : 1
+/**
+ * The colour a new goal gets.
+ *
+ * Two requirements pull against each other: the user should never have to pick a
+ * colour, and two goals must never look alike. So this generates one rather than
+ * handing out palette slots, and it searches for a hue that is as far as possible
+ * from every hue already in use. The golden angle scatters candidates around the
+ * wheel, which means the search rarely has to fall back to a crowded region.
+ *
+ * The result is stable for a given document: the same call twice with the same
+ * goals picks the same colour, so a create retried after a failed save does not
+ * drift.
+ */
+function hueOf(color) {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color)
+  if (match === null) return null
+  const [r, g, b] = [match[1], match[2], match[3]].map(part => parseInt(part, 16) / 255)
+  const max = Math.max(r, g, b)
+  const min = Math.min(r, g, b)
+  if (max === min) return null
+  const delta = max - min
+  let hue
+  if (max === r) hue = ((g - b) / delta) % 6
+  else if (max === g) hue = (b - r) / delta + 2
+  else hue = (r - g) / delta + 4
+  return (hue * 60 + 360) % 360
+}
+
+/** HSL (hue in degrees, s/l in 0..1) to `#rrggbb`. */
+function hslToColor(hue, saturation, lightness) {
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation
+  const sector = hue / 60
+  const second = chroma * (1 - Math.abs((sector % 2) - 1))
+  const [r, g, b] = sector < 1 ? [chroma, second, 0]
+    : sector < 2 ? [second, chroma, 0]
+      : sector < 3 ? [0, chroma, second]
+        : sector < 4 ? [0, second, chroma]
+          : sector < 5 ? [second, 0, chroma]
+            : [chroma, 0, second]
+  const match = lightness - chroma / 2
+  const toHex = value => Math.round((value + match) * 255).toString(16).padStart(2, '0')
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`
+}
+
+function hueDistance(left, right) {
+  const raw = Math.abs(left - right) % 360
+  return raw > 180 ? 360 - raw : raw
+}
+
+/**
+ * The colour for one more goal, given the colours already spoken for.
+ *
+ * Deterministic: the same list of taken colours always yields the same answer,
+ * so a create that is retried after a failed save does not drift to a new
+ * colour. The golden angle scatters the candidates around the wheel, so a page
+ * of a dozen goals still ends up with a dozen distinguishable hues instead of
+ * marching through a fixed palette and repeating.
+ */
+function pickGoalColor(takenColors, allowBrand = true) {
+  const used = []
+  for (const color of takenColors ?? []) {
+    if (!isColor(color)) continue
+    const hue = hueOf(color)
+    if (hue !== null) used.push(hue)
+  }
+  // A brand-new page opens on the brand blue, so a first goal still looks like
+  // the product. Regenerating an existing page passes `allowBrand: false`: there
+  // the whole point is that nothing is stuck on a fixed palette slot.
+  if (used.length === 0 && allowBrand) return GOAL_PALETTE[0]
+  const offset = (used.length * 137.508) % 360
+  let bestHue = offset
+  let bestGap = -1
+  for (let step = 0; step < 72; step += 1) {
+    const hue = (offset + step * 137.508) % 360
+    let gap = 360
+    for (const taken of used) gap = Math.min(gap, hueDistance(hue, taken))
+    if (gap > bestGap) {
+      bestGap = gap
+      bestHue = hue
+    }
+    if (bestGap >= MIN_HUE_GAP * 2) break
+  }
+  return hslToColor(bestHue, COLOR_SATURATION, COLOR_LIGHTNESS)
+}
+
+function nextGoalColor(document) {
+  return pickGoalColor(document.goals.map(goal => goal.color))
+}
+
+/**
+ * A tracking cadence in days. `null`/absent means "not tracked", which is the
+ * default and a legitimate state: most goals are just looked at on the calendar.
+ * The floor is 1 day (daily is meaningful), the ceiling keeps a typo from
+ * silently parking a project for a year.
+ */
+function trackDaysOf(value) {
+  const count = Number(value)
+  if (!Number.isFinite(count)) return null
+  const whole = Math.round(count)
+  return whole >= 1 && whole <= MAX_TRACK_DAYS ? whole : null
+}
+
+/** Days between two `YYYY-MM-DD` strings, counted in the local calendar. */
+function daysBetween(from, to) {
+  if (!isDay(from) || !isDay(to)) return null
+  const start = Date.parse(`${from}T00:00:00`)
+  const end = Date.parse(`${to}T00:00:00`)
+  if (Number.isNaN(start) || Number.isNaN(end)) return null
+  return Math.round((end - start) / 86400000)
 }
 
 function text(value, limit = 200) {
@@ -167,7 +303,7 @@ function documentPath() {
 
 function emptyDocument() {
   return {
-    version: 2,
+    version: 5,
     goals: [],
     /**
      * Goal boxes: a way to file goals into named buckets on the goals tab. A
@@ -203,8 +339,61 @@ function normalize(raw) {
         goal.progressUpdatedAt = isRecordTime(goal.progressUpdatedAt) ? goal.progressUpdatedAt : null
         goal.groupId = typeof goal.groupId === 'string' && goal.groupId.length > 0 ? goal.groupId : null
         goal.order = Number.isFinite(goal.order) ? goal.order : null
+        // Every goal has a colour now, because its blocks are painted with it.
+        // Old goals stored the same blue, so they get a distinct one here — once,
+        // and only when they have not been given a colour at all.
+        if (!isColor(goal.color)) goal.color = null
+        goal.done = goal.done === true
+        if (goal.done === true && !isDay(goal.finishedAt)) goal.finishedAt = null
+        else if (!isDay(goal.finishedAt)) delete goal.finishedAt
+        goal.touchAt = isDay(goal.touchAt) ? goal.touchAt : null
+        /**
+         * Version 4 replaced rounds with tracking. Whatever the file says, the
+         * round fields are dropped: nothing measures them any more, and keeping
+         * them would imply a promise the panel no longer keeps. A goal that used
+         * to be "work" was the one being pushed forward over time, so it starts
+         * tracked at the default cadence — with `roundStartedAt` as a decent
+         * first "last touched" guess, since that is when its current stretch began.
+         */
+        const legacySeed = isDay(goal.roundStartedAt) ? goal.roundStartedAt : null
+        const legacyWork = goal.kind === 'work' || Number.isInteger(goal.round)
+        delete goal.kind
+        delete goal.round
+        delete goal.rounds
+        delete goal.roundStartedAt
+        delete goal.roundLog
+        if (goal.tracking !== null && typeof goal.tracking === 'object') {
+          const every = trackDaysOf(goal.tracking.every)
+          if (every === null) delete goal.tracking
+          else {
+            goal.tracking = {
+              every,
+              since: isDay(goal.tracking.since) ? goal.tracking.since : null,
+            }
+          }
+        } else if (goal.tracking === false) {
+          delete goal.tracking
+        } else if (legacyWork) {
+          goal.tracking = { every: DEFAULT_TRACK_DAYS, since: legacySeed }
+        } else {
+          delete goal.tracking
+        }
         return goal
       })
+    // Goal identity on the calendar is colour, so a page whose goals all share
+    // one blue has to be spread out. Version 3 was that migration for the fixed
+    // palette; version 5 regenerates any goal still sitting on a palette entry
+    // so the page reads as genuinely distinct hues, not eight recycled slots.
+    const spread = !(Number(raw.version) >= 3)
+    const regenerated = !(Number(raw.version) >= 5)
+    const taken = []
+    for (const goal of document.goals) {
+      const onPalette = isColor(goal.color) && GOAL_PALETTE.includes(goal.color.toLowerCase())
+      if (!isColor(goal.color) || (spread && onPalette && taken.includes(goal.color)) || (regenerated && onPalette)) {
+        goal.color = pickGoalColor(taken, !regenerated)
+      }
+      taken.push(goal.color)
+    }
   }
   if (Array.isArray(raw.goalGroups)) {
     document.goalGroups = raw.goalGroups
@@ -925,20 +1114,99 @@ function publicBlock(block) {
 }
 
 /**
- * A goal is a tag on blocks, plus just enough shape to be honest about its kind.
- * Practice goals stay flat. Work goals carry their round state, so the panel can
- * show progress through rounds instead of pretending every goal is a habit.
+ * When was this goal last pushed forward?
+ *
+ * Three things count as a touch, and the answer is the latest of them:
+ *  - an explicit "记一次推进" (stamped on the goal),
+ *  - a dated entry on its timeline (writing down what moved IS moving),
+ *  - a tagged block the user ticked done.
+ *
+ * Nothing else does. Creating the goal is not a touch (otherwise every new goal
+ * would look freshly tracked), and a scheduled-but-unfinished block is not one
+ * either — that is the plan working, not the project moving.
  */
-function publicGoal(goal) {
-  const kind = isGoalKind(goal.kind) ? goal.kind : 'practice'
+function lastTouchOf(goal, blocksByGoal) {
+  const stamps = []
+  if (isDay(goal.touchAt)) stamps.push(goal.touchAt)
+  // The cadence's own start is a fallback, not evidence: it exists so a goal
+  // migrated from the old round model (or just switched on) has a starting
+  // point to count from instead of reading as "never touched since forever".
+  if (isDay(goal.tracking?.since)) stamps.push(goal.tracking.since)
+  const log = Array.isArray(goal.progressLog) ? goal.progressLog : []
+  for (const entry of log) {
+    if (typeof entry?.at !== 'string') continue
+    const day = entry.at.slice(0, 10)
+    if (isDay(day)) stamps.push(day)
+  }
+  for (const day of blocksByGoal?.get(goal.id) ?? []) stamps.push(day)
+  if (stamps.length === 0) return null
+  return stamps.reduce((latest, day) => (day > latest ? day : latest))
+}
+
+/** goalId -> the days on which a tagged block was completed. */
+function doneBlockDays(document) {
+  const map = new Map()
+  for (const [day, value] of Object.entries(document.days ?? {})) {
+    for (const block of value?.blocks ?? []) {
+      if (block?.status !== 'done' || typeof block.goalId !== 'string') continue
+      const held = map.get(block.goalId)
+      if (held === undefined) map.set(block.goalId, [day])
+      else held.push(day)
+    }
+  }
+  return map
+}
+
+/**
+ * The tracking picture for one goal, or `null` when it is not tracked.
+ *
+ * `due` is the day it expects a touch; `overdue` is the only state the panel
+ * treats as an alarm, and it starts the day AFTER `due`, so "due today" reads as
+ * "today is the day" rather than as a debt at 00:01.
+ */
+function trackingOf(goal, lastTouch, today) {
+  const every = trackDaysOf(goal.tracking?.every)
+  if (every === null) return null
+  const since = lastTouch === null ? null : daysBetween(lastTouch, today)
+  const due = lastTouch === null ? null : addDays(lastTouch, every)
+  return {
+    every,
+    lastTouch,
+    daysSince: since,
+    due,
+    overdue: due !== null && today > due,
+    dueToday: due !== null && today === due,
+  }
+}
+
+/**
+ * A goal is a tag on blocks, plus the one property that separates a project
+ * from a habit: whether it is tracked, and how often it expects a touch.
+ */
+function publicGoal(goal, lastTouch = null, today = dateString()) {
+  const tracking = trackingOf(goal, lastTouch, today)
+  // `kind` is derived now, never stored as a choice: a tracked goal is the thing
+  // people used to call "work". Older readers keep working, and the panel stops
+  // asking a question whose answer is just "am I tracking this".
+  const kind = tracking === null ? 'practice' : 'work'
   const log = Array.isArray(goal.progressLog) ? goal.progressLog : []
   const ideas = Array.isArray(goal.ideas) ? goal.ideas : []
-  const base = {
+  return {
     id: goal.id,
     title: goal.title,
     kind,
     ...(goal.note ? { note: goal.note } : {}),
-    ...(goal.color ? { color: goal.color } : {}),
+    // The colour is always present, so a block tagged with this goal always has
+    // something to paint itself with. `null` never leaks into the panel.
+    color: isColor(goal.color) ? goal.color : GOAL_PALETTE[0],
+    // Closing a goal is available to every kind, not only to a deliverable:
+    // "I stopped practising this" is a real end state, and archive (which leaves
+    // the page entirely) was the only way to say it.
+    done: goal.done === true,
+    ...(isDay(goal.finishedAt) ? { finishedAt: goal.finishedAt } : {}),
+    // Tracking travels as one object or not at all; `null` is "not tracked",
+    // which is the default and not a missing value.
+    tracking,
     // Both snapshots travel with every goal, empty or not: the panel shows the
     // same fields for both kinds, and an empty string is the honest "not written".
     progress: goal.progress ?? '',
@@ -958,22 +1226,15 @@ function publicGoal(goal) {
     groupId: goal.groupId ?? null,
     order: Number.isFinite(goal.order) ? goal.order : null,
   }
-  if (kind !== 'work') return base
-  const roundLog = Array.isArray(goal.roundLog)
-    ? goal.roundLog
-      .filter(item => item !== null && typeof item === 'object' && Number.isInteger(item.round))
-      .slice(-12)
-      .map(item => ({ round: item.round, at: isDay(item.at) ? item.at : null }))
-    : []
-  return {
-    ...base,
-    round: roundOf(goal),
-    rounds: roundsOf(goal.rounds),
-    roundStartedAt: isDay(goal.roundStartedAt) ? goal.roundStartedAt : null,
-    roundLog,
-    done: goal.done === true,
-    ...(isDay(goal.finishedAt) ? { finishedAt: goal.finishedAt } : {}),
-  }
+}
+
+/**
+ * One goal as the panel and the model read it. The tracking state depends on
+ * the document (completed blocks count as touches), so this is the single place
+ * that stitches the two together — every write returns through it.
+ */
+function presentGoal(document, goal, today = dateString()) {
+  return publicGoal(goal, lastTouchOf(goal, doneBlockDays(document)), today)
 }
 
 function publicRoutine(routine) {
@@ -1068,12 +1329,20 @@ function buildState(document, from, to) {
       total: blocks.length,
     }
   }
+  // A goal's "last touched" comes from its own stamps plus the days its tagged
+  // blocks were completed. Built once per read so N goals do not re-scan every
+  // block N times.
+  const touches = doneBlockDays(document)
   return {
+    // Lets the panel detect that the Host it is talking to is older than itself.
+    hostApi: HOST_API,
     today,
     from,
     to,
     days,
-    goals: document.goals.filter(goal => goal.archived !== true).map(publicGoal),
+    goals: document.goals
+      .filter(goal => goal.archived !== true)
+      .map(goal => publicGoal(goal, lastTouchOf(goal, touches), today)),
     goalGroups: document.goalGroups
       .slice()
       // The shelf order is `order`; a box without one keeps its creation order
@@ -1131,11 +1400,24 @@ const RULES = {
     + '(each block shows 记录 N). They are separate from the block note, from the capture rail, and from the review '
     + 'queue. Read them for context; add one only when the user asks (record_add), and edit/delete only a record your '
     + 'own writes created (record_edit / record_delete) — the user\'s records are theirs.',
-  goalKinds: 'A goal has a kind. "practice" (piano, English, a sport) is open-ended: completions, days, and streaks matter, '
-    + 'and it is never finished. "work" is a deliverable iterated on until it ships: it carries round (current), rounds '
-    + '(planned total, optional), roundStartedAt, roundLog, and done. Advance a round only when the user says that round is '
-    + 'finished (goal_update advance_round); never advance it because blocks were completed. A goal is a tag on blocks, '
-    + 'not a task tree — do not create sub-goals.',
+  goalTracking: 'A goal may be TRACKED. tracking is either null (not tracked — the default: the goal is simply looked at on '
+    + 'the calendar) or { every, lastTouch, daysSince, due, overdue, dueToday }: an expected interval in days between '
+    + 'touches, when it was last touched, and whether it is late. lastTouch is the latest of the goal\'s own touchAt stamp, '
+    + 'its newest timeline entry, and a tagged block the user completed. "记一次推进" is goal_update touch: true. Start or '
+    + 'retune tracking with track_days (or tracking.every); tracking: false stops it. Overdue is the only state that should '
+    + 'ever be reported as a problem, and it starts the day after due. Do not invent a touch — never set one because a '
+    + 'block was merely scheduled.',
+  goalKinds: 'kind is DERIVED, not chosen: "work" when the goal is tracked, "practice" when it is not. Older files and '
+    + 'callers may still send goal_kind, which now means "start/stop tracking". There are no rounds any more: a goal does '
+    + 'not advance through numbered rounds, so never count or report one. A goal is a tag on blocks, not a task tree — do '
+    + 'not create sub-goals.',
+  goalColors: 'A goal carries a color (hex). That colour is the goal\'s own on the goals page and also the colour of every '
+    + 'block tagged with it, so on the calendar a colour means "this block belongs to that goal". An untagged block is '
+    + 'neutral. A new goal is given the least-used palette colour automatically; change it with goal_update color only '
+    + 'when the user asks.',
+  blockKind: 'A block still carries a legacy "kind" (deep/learn/review/relax/body/admin) for compatibility, but the panel no '
+    + 'longer offers or displays it: blocks are coloured by their goal, not by a category. Never ask the user to classify a '
+    + 'block, and do not set kind on a new block unless they ask for a specific one.',
   goalProgress: 'A goal also has a progress page. progress and blockers are two overwritable snapshots (where it stands now, '
     + 'what is stuck now) and accept markdown. progressLog is a dated timeline of entries (kind "progress", "blocker", or "note"), '
     + 'read as its most recent entries with progressLogTotal reporting the full count. Read both '
@@ -1489,22 +1771,30 @@ function execute(document, request, caller) {
     case 'goal_add': {
       const title = text(request.title, 120)
       if (title.length === 0) return { ok: false, code: 'invalid_title', message: 'title is required' }
-      const asked = request.goal_kind ?? request.kind
-      if (asked !== undefined && !isGoalKind(asked)) {
-        return { ok: false, code: 'invalid_goal_kind', message: `goal kind must be one of ${GOAL_KINDS.join(', ')}` }
-      }
-      const kind = isGoalKind(asked) ? asked : 'practice'
       const goal = {
         id: randomUUID(),
         title,
-        kind,
         note: text(request.note, 300),
-        color: text(request.color, 24) || '#4f7cff',
+        // A new goal picks a free palette colour instead of the same blue as
+        // everything else; an explicit colour still wins.
+        color: isColor(request.color) ? request.color : nextGoalColor(document),
         createdAt: new Date().toISOString(),
         archived: false,
         groupId: null,
         order: null,
       }
+      // Tracking is optional at creation. An explicit `track_days` starts it;
+      // `tracking: true` takes the default cadence, and so does the legacy
+      // `goal_kind: "work"` — an older caller that says "work" meant exactly
+      // "this is the one I push forward", which is what tracking is.
+      const askedKind = request.goal_kind ?? request.kind
+      if (askedKind !== undefined && !isGoalKind(askedKind)) {
+        return { ok: false, code: 'invalid_goal_kind', message: `goal kind must be one of ${GOAL_KINDS.join(', ')}` }
+      }
+      const every = trackDaysOf(request.track_days ?? request.tracking?.every)
+      const wantsTrack = request.tracking !== false
+        && (every !== null || request.tracking === true || request.tracking?.enabled === true || askedKind === 'work')
+      if (wantsTrack) goal.tracking = { every: every ?? DEFAULT_TRACK_DAYS, since: today }
       // Filing a brand-new goal into a box is one step, not a create-then-move.
       if (request.group_id !== undefined && request.group_id !== null && request.group_id !== '') {
         const group = document.goalGroups.find(candidate => candidate.id === String(request.group_id))
@@ -1518,15 +1808,13 @@ function execute(document, request, caller) {
         goal.progressUpdatedAt = new Date().toISOString()
       }
       if (request.blockers !== undefined) goal.blockers = markdown(request.blockers, MAX_IDEA_BYTES)
-      if (kind === 'work') {
-        goal.round = 1
-        goal.rounds = roundsOf(request.rounds)
-        goal.roundStartedAt = today
-        goal.roundLog = []
-        goal.done = false
+      if (request.goal_done !== undefined) {
+        goal.done = request.goal_done === true
+        if (goal.done === true) goal.finishedAt = today
+        else delete goal.finishedAt
       }
       document.goals.push(goal)
-      return { ok: true, action, goal: publicGoal(goal) }
+      return { ok: true, action, goal: presentGoal(document, goal, today) }
     }
 
     case 'goal_update': {
@@ -1535,7 +1823,9 @@ function execute(document, request, caller) {
       if (goal === undefined) return { ok: false, code: 'not_found', message: 'goal not found' }
       if (request.title !== undefined) goal.title = text(request.title, 120)
       if (request.note !== undefined) goal.note = text(request.note, 300)
-      if (request.color !== undefined) goal.color = text(request.color, 24)
+      // A colour is a hex string; anything else keeps the current one rather
+      // than painting every block of this goal with an invalid CSS value.
+      if (request.color !== undefined && isColor(request.color)) goal.color = request.color
       if (request.archived !== undefined) goal.archived = request.archived === true
       // Filing: `group_id: null` (or "") unfiles a goal, which is a real choice —
       // not every goal needs a box, and leaving one loose must stay possible.
@@ -1557,55 +1847,51 @@ function execute(document, request, caller) {
         goal.progressUpdatedAt = new Date().toISOString()
       }
       if (request.blockers !== undefined) goal.blockers = markdown(request.blockers, MAX_IDEA_BYTES)
-      if (request.goal_kind !== undefined || request.kind !== undefined) {
-        const asked = request.goal_kind ?? request.kind
-        if (!isGoalKind(asked)) {
+      /**
+       * Tracking replaces "kind" as the thing the user chooses. Three inputs, all
+       * optional, in decreasing explicitness:
+       *   track_days: N        start tracking every N days (null / 0 stops it)
+       *   tracking.every: N    the same, as an object
+       *   tracking: false      stop tracking, keep everything else
+       * `touch: true` is the other direction — "I pushed this forward today".
+       * It is a fact, not a judgement, so it moves `lastTouch` and nothing else.
+       */
+      if (request.touch === true) goal.touchAt = today
+      const trackingGiven = request.track_days !== undefined
+        || request.tracking !== undefined
+        || (request.goal_kind !== undefined || request.kind !== undefined)
+      if (trackingGiven) {
+        const askedKind = request.goal_kind ?? request.kind
+        if (askedKind !== undefined && !isGoalKind(askedKind)) {
           return { ok: false, code: 'invalid_goal_kind', message: `goal kind must be one of ${GOAL_KINDS.join(', ')}` }
         }
-        if (asked !== (goal.kind ?? 'practice')) {
-          goal.kind = asked
-          if (asked === 'work') {
-            goal.round = 1
-            goal.roundStartedAt = today
-            goal.roundLog = []
-            goal.done = false
-            delete goal.finishedAt
-          }
+        const explicitOff = request.tracking === false || request.track_days === null || request.track_days === 0
+        const askedEvery = trackDaysOf(
+          request.track_days ?? (typeof request.tracking === 'object' ? request.tracking?.every : undefined),
+        )
+        const wantsTrack = !explicitOff && (askedEvery !== null
+          || request.tracking === true || request.tracking?.enabled === true
+          || askedKind === 'work')
+        if (wantsTrack) {
+          const every = askedEvery ?? trackDaysOf(goal.tracking?.every) ?? DEFAULT_TRACK_DAYS
+          // An existing cadence keeps its start so "since" does not reset when
+          // only the interval is retuned.
+          goal.tracking = { every, since: goal.tracking?.since ?? today }
+        } else if (askedKind === 'practice' || explicitOff) {
+          // Turning tracking off leaves the history behind: the timeline, the
+          // progress page and the completed blocks all stay.
+          delete goal.tracking
         }
       }
-      if (Object.hasOwn(request, 'rounds')) goal.rounds = roundsOf(request.rounds)
-      if ((goal.kind ?? 'practice') === 'work') {
-        if (request.advance_round === true) {
-          // A round is a unit of the user's judgement, never of our counting: the
-          // blocks that happened to be ticked do not close a round for them.
-          if (goal.done === true) return { ok: false, code: 'goal_finished', message: 'this goal is already finished' }
-          const closed = roundOf(goal)
-          const log = Array.isArray(goal.roundLog) ? goal.roundLog : []
-          const last = log.length > 0 ? log[log.length - 1] : undefined
-          // Reopening a finished work and closing its last round again updates the
-          // existing entry instead of logging the same round twice.
-          if (last !== undefined && last.round === closed) last.at = today
-          else log.push({ round: closed, at: today })
-          goal.roundLog = log.slice(-50)
-          const total = roundsOf(goal.rounds)
-          if (total !== null && closed >= total) {
-            goal.round = total
-            goal.done = true
-            goal.finishedAt = today
-          } else {
-            goal.round = closed + 1
-            goal.roundStartedAt = today
-          }
-        }
-        if (request.goal_done !== undefined) {
-          goal.done = request.goal_done === true
-          if (goal.done === true) goal.finishedAt = today
-          else delete goal.finishedAt
-        }
-      } else if (request.advance_round === true || request.goal_done !== undefined) {
-        return { ok: false, code: 'not_a_work_goal', message: 'round fields only apply to a goal of kind "work"' }
+      // Closing is not a work-only idea: a practice that the user stopped doing
+      // is finished too, and it must be able to say so without being archived
+      // off the page.
+      if (request.goal_done !== undefined) {
+        goal.done = request.goal_done === true
+        if (goal.done === true) goal.finishedAt = today
+        else delete goal.finishedAt
       }
-      return { ok: true, action, goal: publicGoal(goal) }
+      return { ok: true, action, goal: presentGoal(document, goal, today) }
     }
 
     case 'goal_group_add': {
@@ -1720,7 +2006,7 @@ function execute(document, request, caller) {
         goal.blockers = body
         goal.progressUpdatedAt = at
       }
-      return { ok: true, action, goal: publicGoal(goal), entry: publicGoalEntry(entry) }
+      return { ok: true, action, goal: presentGoal(document, goal), entry: publicGoalEntry(entry) }
     }
 
     case 'goal_progress_edit': {
@@ -1739,7 +2025,7 @@ function execute(document, request, caller) {
       // Editing changes the words, not the moment the entry was first written.
       log[index].text = body
       goal.progressLog = log
-      return { ok: true, action, goal: publicGoal(goal), entry: publicGoalEntry(log[index]), previous }
+      return { ok: true, action, goal: presentGoal(document, goal), entry: publicGoalEntry(log[index]), previous }
     }
 
     case 'goal_progress_delete': {
@@ -1751,7 +2037,7 @@ function execute(document, request, caller) {
       if (index < 0) return { ok: false, code: 'not_found', message: 'progress entry not found' }
       const [entry] = log.splice(index, 1)
       goal.progressLog = log
-      return { ok: true, action, goal: publicGoal(goal), entry: publicGoalEntry(entry) }
+      return { ok: true, action, goal: presentGoal(document, goal), entry: publicGoalEntry(entry) }
     }
 
     case 'goal_idea': {
@@ -1779,7 +2065,7 @@ function execute(document, request, caller) {
       }
       ideas.push(idea)
       goal.ideas = ideas.slice(-MAX_GOAL_IDEAS)
-      return { ok: true, action, goal: publicGoal(goal), idea: publicIdea(idea) }
+      return { ok: true, action, goal: presentGoal(document, goal), idea: publicIdea(idea) }
     }
 
     case 'goal_idea_edit': {
@@ -1802,7 +2088,7 @@ function execute(document, request, caller) {
       // Reordering is explicit; the panel sends the sibling it was dropped after.
       if (Number.isFinite(request.order)) ideas[index].order = request.order
       goal.ideas = ideas
-      return { ok: true, action, goal: publicGoal(goal), idea: publicIdea(ideas[index]), previous }
+      return { ok: true, action, goal: presentGoal(document, goal), idea: publicIdea(ideas[index]), previous }
     }
 
     case 'goal_idea_delete': {
@@ -1814,7 +2100,7 @@ function execute(document, request, caller) {
       if (index < 0) return { ok: false, code: 'not_found', message: 'idea not found' }
       const [idea] = ideas.splice(index, 1)
       goal.ideas = ideas
-      return { ok: true, action, goal: publicGoal(goal), idea: publicIdea(idea) }
+      return { ok: true, action, goal: presentGoal(document, goal), idea: publicIdea(idea) }
     }
 
     case 'pool_add': {
@@ -2068,9 +2354,11 @@ const WRITE_DESCRIPTION = [
   'the slots the user already filled as conflicts instead of overwriting them (your own planned',
   'drafts, source "ai", may be replaced). action=move/edit/delete accept block_id and refuse the',
   'user\'s own blocks. action=complete takes block_id plus learned (one line); that line becomes',
-  'a spaced review. action=review_done takes review_id. goal_add/goal_update manage goals: a goal is either',
-  '"practice" (open-ended, tracked by repetitions) or "work" (a deliverable that advances in rounds; advance_round',
-  'closes a round, goal_done finishes it). pool_add/pool_take/pool_delete manage the backlog pool.',
+  'a spaced review. action=review_done takes review_id. goal_add/goal_update manage goals: a goal may be',
+  'tracked (track_days / tracking.every, a cadence in days) and goal_update touch: true records "I pushed',
+  'this forward today"; tracking: false stops it. There are no rounds: never report a round number.',
+  'goal_done finishes ANY goal, and it stays on the page until archived.',
+  'Every goal has a colour, and blocks tagged with it borrow that colour. pool_add/pool_take/pool_delete manage the backlog pool.',
   'A goal also keeps a progress page: progress and blockers are overwritable snapshots, and goal_progress appends a dated',
   'entry (kind "progress" / "blocker" / "note"). goal_progress_edit / goal_progress_delete rewrite or remove one entry.',
   'goal_idea adds an idea to a goal, goal_idea_edit marks it used up (done) / rewrites / reorders it, goal_idea_delete drops it.',
@@ -2233,19 +2521,23 @@ export function apply(ctx) {
         goal_kind: {
           type: 'string',
           enum: GOAL_KINDS,
-          description: 'action=goal_add/goal_update: "practice" (open-ended, keeps happening) or "work" (a deliverable that advances in rounds).',
+          description: 'action=goal_add/goal_update: legacy shorthand for tracking. "work" starts tracking at the default cadence, "practice" stops it. Prefer track_days / tracking.',
         },
-        rounds: {
+        track_days: {
           type: 'integer',
-          description: 'action=goal_add/goal_update on a work goal: planned number of rounds, 2-99; null clears it.',
+          description: 'action=goal_add/goal_update: track this goal with a cadence of N days between touches (1-90). null or 0 stops tracking. This is what used to be "work".',
         },
-        advance_round: {
+        tracking: {
+          type: ['object', 'boolean'],
+          description: 'action=goal_add/goal_update: { every: N } to start or retune tracking, true for the default cadence, false to stop tracking. A goal without tracking is simply looked at on the calendar.',
+        },
+        touch: {
           type: 'boolean',
-          description: 'action=goal_update on a work goal: close the current round and open the next one. Use only when the user says the round is done.',
+          description: 'action=goal_update: true records "this goal was pushed forward today" (goal_update touch: true). Use it only when the user says they moved it along, never because a block was merely scheduled.',
         },
         goal_done: {
           type: 'boolean',
-          description: 'action=goal_update on a work goal: mark the deliverable finished (true) or reopen it (false).',
+          description: 'action=goal_add/goal_update: finish the goal (true) or reopen it (false). Applies to every goal: a finished goal stays on its page instead of disappearing.',
         },
         progress: {
           type: 'string',

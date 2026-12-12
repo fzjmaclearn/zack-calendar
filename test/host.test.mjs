@@ -191,54 +191,99 @@ const stillPooled = await get(full, full)
 check('the rejected item stays in the backlog', stillPooled.payload?.state?.pool?.some(item => item.id === noRoomItem.payload.poolItem.id),
   stillPooled.payload?.state?.pool)
 
-// Goals come in two kinds. A work goal advances in rounds that only the user
-// closes; a practice goal never finishes and never advances.
-const work = await tools.calendar_write.execute({ action: 'goal_add', title: '把解析器做完', goal_kind: 'work', rounds: 3 })
-check('work goal starts at round 1', work?.goal?.kind === 'work' && work?.goal?.round === 1, work)
-check('work goal keeps planned rounds', work?.goal?.rounds === 3 && work?.goal?.done === false, work)
-const workId = work.goal.id
+// Goals no longer advance in rounds. What separates a project from a habit is
+// whether it is TRACKED — the one property that answers "am I still pushing this
+// forward", which is the question rounds were standing in for.
+const tracked = await tools.calendar_write.execute({ action: 'goal_add', title: '把解析器做完', track_days: 7 })
+check('a goal can be created already tracked',
+  tracked?.goal?.kind === 'work' && tracked?.goal?.tracking?.every === 7, tracked)
+const trackedId = tracked.goal.id
+// A goal you just switched tracking on counts as touched today: the clock has
+// to start somewhere, or a fresh project would read as "never touched" forever.
+check('a new tracked goal starts its clock today',
+  tracked?.goal?.tracking?.lastTouch === day && tracked?.goal?.tracking?.daysSince === 0,
+  tracked?.goal?.tracking)
+check('an untouched goal is not overdue', tracked?.goal?.tracking?.overdue === false, tracked?.goal?.tracking)
 
-const advanced = await tools.calendar_write.execute({ action: 'goal_update', goal_id: workId, advance_round: true })
-check('advance opens the next round', advanced?.goal?.round === 2 && advanced?.goal?.roundLog?.length === 1, advanced)
-check('round log records the day', advanced?.goal?.roundLog?.[0]?.at === day, advanced)
+// "记一次推进" is a fact the user reports, not something the panel infers.
+const touched = await tools.calendar_write.execute({ action: 'goal_update', goal_id: trackedId, touch: true })
+check('a touch stamps today', touched?.goal?.tracking?.lastTouch === day, touched?.goal?.tracking)
+check('a fresh touch is due in one cadence',
+  touched?.goal?.tracking?.due === shift(day, 7) && touched?.goal?.tracking?.daysSince === 0, touched?.goal?.tracking)
+check('a fresh touch is not overdue', touched?.goal?.tracking?.overdue === false, touched?.goal?.tracking)
 
-const finalRound = await tools.calendar_write.execute({ action: 'goal_update', goal_id: workId, advance_round: true })
-check('closing the middle round opens round three', finalRound?.goal?.round === 3 && finalRound?.goal?.done === false, finalRound)
-const shipped = await tools.calendar_write.execute({ action: 'goal_update', goal_id: workId, advance_round: true })
-check('closing the last round ships the work', shipped?.goal?.done === true && shipped?.goal?.round === 3, shipped)
-const overAdvance = await tools.calendar_write.execute({ action: 'goal_update', goal_id: workId, advance_round: true })
-check('a finished work goal cannot advance', overAdvance?.ok === false && overAdvance?.code === 'goal_finished', overAdvance)
-const reopened = await tools.calendar_write.execute({ action: 'goal_update', goal_id: workId, goal_done: false })
-check('work goal reopens', reopened?.goal?.done === false, reopened)
-const reclosed = await tools.calendar_write.execute({ action: 'goal_update', goal_id: workId, advance_round: true })
-check('re-closing a reopened round updates instead of duplicating the log',
-  reclosed?.goal?.done === true && reclosed?.goal?.roundLog?.length === 3, reclosed)
+// The cadence can be retuned without losing the last touch.
+const retuned = await tools.calendar_write.execute({ action: 'goal_update', goal_id: trackedId, track_days: 3 })
+check('retuning the cadence keeps the last touch',
+  retuned?.goal?.tracking?.every === 3 && retuned?.goal?.tracking?.lastTouch === day, retuned?.goal?.tracking)
+check('retuning moves the due date', retuned?.goal?.tracking?.due === shift(day, 3), retuned?.goal?.tracking)
 
-const practiceAdvance = await tools.calendar_write.execute({ action: 'goal_update', goal_id: goal.goal.id, advance_round: true })
-check('practice goal does not advance', practiceAdvance?.ok === false && practiceAdvance?.code === 'not_a_work_goal', practiceAdvance)
-const practiceDone = await tools.calendar_write.execute({ action: 'goal_update', goal_id: goal.goal.id, goal_done: true })
-check('practice goal rejects round fields', practiceDone?.ok === false && practiceDone?.code === 'not_a_work_goal', practiceDone)
+// Tracking is a choice, and turning it off must not throw the history away.
+const stopped = await tools.calendar_write.execute({ action: 'goal_update', goal_id: trackedId, tracking: false })
+check('tracking can be turned off', stopped?.goal?.tracking === null, stopped?.goal)
+check('an untracked goal reads as practice', stopped?.goal?.kind === 'practice', stopped?.goal)
+const restarted = await tools.calendar_write.execute({ action: 'goal_update', goal_id: trackedId, tracking: true })
+check('tracking can be turned back on at the default cadence',
+  restarted?.goal?.tracking?.every === 7, restarted?.goal?.tracking)
+
+// A bad cadence is refused rather than silently clamped into something absurd.
+const silly = await tools.calendar_write.execute({ action: 'goal_add', title: '乱来', track_days: 4000 })
+check('an out-of-range cadence is ignored, not clamped',
+  silly?.goal?.tracking === null, silly?.goal?.tracking)
+
+// Closing is not tied to tracking: anything the user stopped doing can say so.
+const anyDone = await tools.calendar_write.execute({ action: 'goal_update', goal_id: goal.goal.id, goal_done: true })
+check('an untracked goal can be closed', anyDone?.ok === true && anyDone?.goal?.done === true, anyDone)
+const anyReopen = await tools.calendar_write.execute({ action: 'goal_update', goal_id: goal.goal.id, goal_done: false })
+check('a closed goal can be reopened', anyReopen?.ok === true && anyReopen?.goal?.done === false, anyReopen)
+
 const defaultKind = await tools.calendar_write.execute({ action: 'goal_add', title: '练钢琴' })
-check('goal defaults to practice', defaultKind?.goal?.kind === 'practice' && defaultKind?.goal?.round === undefined, defaultKind)
+check('a goal defaults to untracked',
+  defaultKind?.goal?.kind === 'practice' && defaultKind?.goal?.tracking === null, defaultKind)
 const badKind = await tools.calendar_write.execute({ action: 'goal_add', title: '乱来', goal_kind: 'hobby' })
 check('unknown goal kind rejected', badKind?.ok === false && badKind?.code === 'invalid_goal_kind', badKind)
-const openEnded = await tools.calendar_write.execute({ action: 'goal_add', title: '整理仓库', goal_kind: 'work' })
-check('work goal without a total has no round cap', openEnded?.goal?.rounds === null && openEnded?.goal?.round === 1, openEnded)
-
-// Ticking blocks tagged to a work goal must never move its round: the round is
-// the user's judgement about the work, not a count of finished blocks.
-const workBlock = await post({
-  action: 'plan', blocks: [{ date: day, period: 'morning', slot: 0, title: '重构解析器', goal_id: workId }],
+// The legacy word still means what it meant: "this is the one I push forward".
+const legacyWork = await tools.calendar_write.execute({ action: 'goal_add', title: '整理仓库', goal_kind: 'work' })
+check('legacy goal_kind "work" starts tracking',
+  legacyWork?.goal?.tracking?.every === 7 && legacyWork?.goal?.kind === 'work', legacyWork?.goal)
+const legacyPractice = await tools.calendar_write.execute({
+  action: 'goal_update', goal_id: legacyWork.goal.id, goal_kind: 'practice',
 })
+check('legacy goal_kind "practice" stops tracking',
+  legacyPractice?.goal?.tracking === null && legacyPractice?.goal?.kind === 'practice', legacyPractice?.goal)
+
+// Ticking a block IS a touch (it is evidence the project moved), but scheduling
+// one is not: the plan working must not look like progress. The goal is backdated
+// so "today" and "the last touch" cannot be confused.
+const freshTracked = await tools.calendar_write.execute({ action: 'goal_add', title: '重写课程大纲', track_days: 5 })
+const freshId = freshTracked.goal.id
+const backdated = JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8'))
+backdated.goals.find(goal => goal.id === freshId).tracking.since = shift(day, -9)
+await writeFile(process.env.DSH_CALENDAR_FILE, JSON.stringify(backdated))
+const workBlock = await post({
+  action: 'plan', blocks: [{ date: day, period: 'morning', slot: 0, title: '重构解析器', goal_id: freshId }],
+})
+const beforeTick = await get(day, day)
+check('a stale goal reads as overdue',
+  (beforeTick.payload?.state?.goals ?? []).find(g => g.id === freshId)?.tracking?.overdue === true,
+(beforeTick.payload?.state?.goals ?? []).find(g => g.id === freshId)?.tracking)
+check('a scheduled block is not a touch',
+  (beforeTick.payload?.state?.goals ?? []).find(g => g.id === freshId)?.tracking?.lastTouch === shift(day, -9),
+(beforeTick.payload?.state?.goals ?? []).find(g => g.id === freshId)?.tracking)
 await post({ action: 'complete', block_id: workBlock.payload.written[0].id })
 const afterWorkBlock = await get(day, day)
-check('completing a block never advances the round',
-  (afterWorkBlock.payload?.state?.goals ?? []).find(g => g.id === workId)?.round === 3,
-  (afterWorkBlock.payload?.state?.goals ?? []).find(g => g.id === workId))
+check('ticking a tagged block counts as a touch',
+  (afterWorkBlock.payload?.state?.goals ?? []).find(g => g.id === freshId)?.tracking?.lastTouch === day,
+  (afterWorkBlock.payload?.state?.goals ?? []).find(g => g.id === freshId)?.tracking)
 const workState = await get(day, day)
-check('state carries goal kind and round',
-  (workState.payload?.state?.goals ?? []).some(g => g.id === workId && g.kind === 'work' && g.round === 3),
+check('state carries the tracking block',
+  (workState.payload?.state?.goals ?? []).some(g => g.id === freshId
+    && g.kind === 'work' && g.tracking?.every === 5 && g.tracking?.lastTouch === day),
   workState.payload?.state?.goals)
+check('read documents the tracking rules',
+  typeof workState.payload?.state?.goals === 'object'
+  && typeof (await tools.calendar_read.execute({ from: day, to: day }))?.rules?.goalTracking === 'string',
+  (await tools.calendar_read.execute({ from: day, to: day }))?.rules?.goalTracking?.slice(0, 40))
 
 const bad = await post({ action: 'nope' })
 check('unknown action rejected', bad.payload?.ok === false && bad.payload?.code === 'unknown_action', bad.payload)
@@ -823,6 +868,122 @@ check('a hand-edited box is normalized',
   (healedBoxes?.goalGroups ?? []).some(group => group.id === 'keep-me' && group.order === null)
   && (healedBoxes?.goalGroups ?? []).every(group => typeof group.title === 'string' && group.title.length > 0),
   healedBoxes?.goalGroups)
+
+/* ----------------------------------------------------------------- colour ---
+ * A block is coloured by the goal it belongs to, so the goal's colour has to be
+ * present, distinct, and safe to paint with. These are the three facts the panel
+ * now depends on.
+ */
+const firstTwo = await tools.calendar_read.execute({ from: day, to: day })
+const colourGoals = firstTwo?.goals ?? []
+check('every goal carries a colour', colourGoals.every(goal => /^#[0-9a-f]{6}$/i.test(goal.color ?? '')),
+  colourGoals.map(goal => goal.color))
+// New goals must not all be the same blue: the block colour would then say
+// nothing at all, which is the failure mode that made the old category useless.
+const colourOne = await tools.calendar_write.execute({ action: 'goal_add', title: '配色实验甲' })
+const colourTwo = await tools.calendar_write.execute({ action: 'goal_add', title: '配色实验乙' })
+check('a new goal gets its own generated colour',
+  colourOne?.goal?.color !== colourTwo?.goal?.color,
+  [colourOne?.goal?.color, colourTwo?.goal?.color])
+// The colour is generated, not picked off a fixed list: a dozen goals still have
+// to look like a dozen, which a recycled 8-entry palette could not deliver.
+const manyGoals = []
+for (let index = 0; index < 12; index += 1) {
+  const made = await tools.calendar_write.execute({ action: 'goal_add', title: `配色实验${index}` })
+  manyGoals.push(made?.goal?.color)
+}
+const allColours = [colourOne?.goal?.color, colourTwo?.goal?.color, ...manyGoals]
+check('generated colours are valid hex', allColours.every(color => /^#[0-9a-f]{6}$/i.test(color ?? '')), allColours)
+check('generated colours do not repeat a fixed palette slot',
+  new Set(allColours).size >= 10, new Set(allColours).size)
+check('a goal colour can be chosen explicitly',
+  (await tools.calendar_write.execute({ action: 'goal_update', goal_id: colourOne.goal.id, color: '#e5484d' }))
+    ?.goal?.color === '#e5484d')
+// An invalid colour must be ignored rather than written: it would otherwise
+// paint every block of that goal with a value the browser throws away.
+const junkColour = await tools.calendar_write.execute({
+  action: 'goal_update', goal_id: colourOne.goal.id, color: 'red;}body{display:none',
+})
+check('an invalid goal colour is refused, not stored',
+  junkColour?.goal?.color === '#e5484d', junkColour?.goal?.color)
+
+// An old file (version 2) created every goal with the same blue. Reading it has
+// to spread them over the palette once, or the new block colour is meaningless.
+const oldFile = JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8'))
+oldFile.version = 2
+for (const stored of oldFile.goals) stored.color = '#4f7cff'
+await writeFile(process.env.DSH_CALENDAR_FILE, JSON.stringify(oldFile))
+const migrated = await tools.calendar_read.execute({ from: day, to: day })
+const migratedColours = (migrated?.goals ?? []).map(goal => goal.color)
+check('an old all-blue page is spread over the palette',
+  new Set(migratedColours).size > 1 && migratedColours.length === (migrated?.goals ?? []).length,
+  migratedColours)
+// The version is stamped by the next write, so a page that is only ever read
+// keeps re-deriving the same spread (deterministic, in creation order) until
+// something is saved. One mutation is enough to record it for good.
+await tools.calendar_write.execute({ action: 'goal_update', goal_id: migrated.goals[0].id, note: '写一下就会落盘' })
+check('the migration is recorded so it never runs twice',
+  Number(JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8')).version) >= 5)
+
+/* --------------------------------------------------------- rounds -> track ---
+ * Version 4 removed rounds. An old file's "work" goal carries round state; on
+ * read it must come back as a TRACKED goal (that was what "work" meant: the one
+ * being pushed forward), and the round fields must be gone rather than lingering
+ * as data the panel has stopped honouring.
+ */
+const roundFile = JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8'))
+roundFile.version = 3
+roundFile.goals = [
+  {
+    id: 'legacy-work', title: '旧的工作目标', kind: 'work', color: '#4f7cff',
+    round: 4, rounds: 9, roundStartedAt: shift(day, -12), roundLog: [{ round: 3, at: shift(day, -12) }],
+    done: false, progress: '', blockers: '', progressLog: [], ideas: [],
+  },
+  {
+    id: 'legacy-practice', title: '旧的练习目标', kind: 'practice', color: '#12a594',
+    done: false, progress: '', blockers: '', progressLog: [], ideas: [],
+  },
+]
+await writeFile(process.env.DSH_CALENDAR_FILE, JSON.stringify(roundFile))
+const migratedRounds = await tools.calendar_read.execute({ from: day, to: day })
+const migratedWork = (migratedRounds?.goals ?? []).find(goal => goal.id === 'legacy-work')
+const migratedPractice = (migratedRounds?.goals ?? []).find(goal => goal.id === 'legacy-practice')
+check('a legacy work goal becomes tracked', migratedWork?.tracking?.every === 7, migratedWork)
+// Version 5 regenerates any goal still sitting on a fixed palette slot, so an
+// imported page reads as distinct hues instead of eight recycled colours.
+check('palette colours are regenerated on the first read',
+  migratedWork?.color !== undefined && /^#[0-9a-f]{6}$/i.test(migratedWork.color)
+  && migratedWork.color !== '#4f7cff' && migratedPractice?.color !== '#12a594',
+  [migratedWork?.color, migratedPractice?.color])
+check('the legacy round start seeds the last touch',
+  migratedWork?.tracking?.lastTouch === shift(day, -12), migratedWork?.tracking)
+check('an old round number is not reported any more',
+  migratedWork?.round === undefined && migratedWork?.rounds === undefined, migratedWork)
+check('a legacy practice goal stays untracked', migratedPractice?.tracking === null, migratedPractice)
+// The cleanup is in-memory until something saves; one write is enough to make
+// the file stop carrying round data the panel no longer honours.
+await tools.calendar_write.execute({ action: 'goal_update', goal_id: 'legacy-work', note: '落一次盘' })
+const roundFileAfter = JSON.parse(await readFile(process.env.DSH_CALENDAR_FILE, 'utf8'))
+check('round fields are dropped on the next write',
+  roundFileAfter.goals.every(goal => goal.round === undefined && goal.roundLog === undefined),
+  roundFileAfter.goals.map(goal => ({ round: goal.round, roundLog: goal.roundLog })))
+
+/* ------------------------------------------------------------ block kind ---
+ * The panel no longer offers a block category. The Host still accepts `kind`
+ * (old data and old callers keep working), but editing a block without one must
+ * not silently relabel it.
+ */
+const kindBlock = await post({
+  action: 'add', date: shift(day, 20), period: 'evening', slot: 1, title: '旧数据的块', kind: 'review',
+})
+check('a block still accepts a legacy kind', kindBlock.payload?.block?.kind === 'review', kindBlock.payload?.block)
+const kindEdit = await post({ action: 'edit', block_id: kindBlock.payload.block.id, title: '改了个标题' })
+check('editing without kind keeps the stored kind',
+  kindEdit.payload?.block?.kind === 'review' && kindEdit.payload?.block?.title === '改了个标题',
+  kindEdit.payload?.block)
+check('read documents that the block kind is legacy',
+  typeof migrated?.rules?.blockKind === 'string' && migrated.rules.blockKind.includes('legacy'),
+  migrated?.rules?.blockKind)
 
 function shift(value, count) {
   const [y, m, d] = value.split('-').map(Number)

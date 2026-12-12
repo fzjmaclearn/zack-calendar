@@ -29,16 +29,62 @@ window.__ModuleLoader__.load({
       ['evening', '晚上'],
     ]
     const SLOTS = [0, 1]
-    const KINDS = [
-      ['deep', '深度', '#4f7cff'],
-      ['learn', '学习', '#12a594'],
-      ['review', '复习', '#f5a524'],
-      ['relax', '放松', '#b98cf0'],
-      ['body', '运动', '#22c55e'],
-      ['admin', '杂务', '#94a3b8'],
+    /**
+     * Blocks are not categorised by the user any more. What a block looks like
+     * comes from the goal it is tagged to: that goal's colour is the block's
+     * colour, so the calendar reads as "which goal did I touch". An untagged
+     * block is deliberately neutral — a nap or a commute has no goal, and
+     * inventing a category for it is the very decision this removed.
+     */
+    const NEUTRAL = '#94a3b8'
+    const accentOf = goal => (typeof goal?.color === 'string' ? goal.color : NEUTRAL)
+    /**
+     * The manual palette, kept for the one case the automatic colour cannot cover:
+     * "this one should be red". It is deliberately a short, named list rather than a
+     * colour picker — picking an exact hue is a task nobody asked for, and the
+     * generated colour is already distinct from its neighbours.
+     */
+    const PALETTE = [
+      ['#4f7cff', '蓝'],
+      ['#12a594', '青'],
+      ['#b98cf0', '紫'],
+      ['#22c55e', '绿'],
+      ['#f5a524', '橙'],
+      ['#ef5da8', '粉'],
+      ['#e5484d', '红'],
+      ['#8b8f98', '灰'],
     ]
-    const KIND_MAP = new Map(KINDS.map(([id, label, color]) => [id, { label, color }]))
+    /** A readable "what colour is this" for a generated hex, used in the swatch title. */
+    const colorName = value => {
+      const hex = String(value ?? '').toLowerCase()
+      const named = PALETTE.find(([entry]) => entry === hex)
+      if (named !== undefined) return named[1]
+      const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/.exec(hex)
+      if (match === null) return hex
+      const [r, g, b] = match.slice(1).map(part => parseInt(part, 16) / 255)
+      const max = Math.max(r, g, b)
+      const min = Math.min(r, g, b)
+      if (max - min < 0.06) return '灰'
+      const delta = max - min
+      let hue = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4
+      hue = (hue * 60 + 360) % 360
+      const bands = [[15, '红'], [45, '橙'], [70, '黄'], [160, '绿'], [200, '青'], [260, '蓝'], [290, '紫'], [330, '粉']]
+      for (const [limit, name] of bands) if (hue < limit) return name
+      return '红'
+    }
     const PERIOD_LABEL = new Map(PERIODS)
+    /**
+     * Tracking is the replacement for "rounds". A tracked goal expects a touch
+     * every N days; the only state worth an alarm is `overdue`, and it starts the
+     * day AFTER the due date so "due today" never reads as a debt.
+     */
+    const trackLabel = tracking => {
+      if (tracking === null || tracking === undefined) return ''
+      if (tracking.overdue === true) return `${tracking.daysSince} 天没动 · 该跟一下了`
+      if (tracking.dueToday === true) return '今天该跟一下'
+      if (tracking.lastTouch === null) return `每 ${tracking.every} 天 · 还没记过`
+      return `每 ${tracking.every} 天 · ${tracking.daysSince === 0 ? '今天' : `${tracking.daysSince} 天前`}推进过`
+    }
     const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
     /** Mirrors the Host's idea cap, so the panel can warn before it bites. */
     const IDEA_CAP = 80
@@ -52,6 +98,8 @@ window.__ModuleLoader__.load({
       'evening:1': ['21:00', '22:00'],
     }
 
+    /** Mirrors the Host's wire contract. See HOST_API in index.js. */
+    const NEEDED_HOST_API = 2
     /** Sidebar timer stylesheet; the panel sheet only exists while the panel is mounted. */
     const SIDEBAR_CSS = `
 /* sidebar focus timer -- lives in the left rail so it stays visible while the
@@ -64,7 +112,8 @@ window.__ModuleLoader__.load({
 .dcal-sidehead{display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.04em;
   color:var(--dsw-alias-label-secondary);min-height:18px;min-width:0}
 .dcal-sidehead b{font-weight:600;font-size:10px;color:var(--dsw-alias-label-primary);letter-spacing:.04em;flex:none}
-.dcal-sidelabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dcal-sidelabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;
+  font-size:10.5px;color:var(--dsw-alias-label-secondary)}
 .dcal-sidecap{flex:none;font-size:9px;line-height:14px;padding:0 4px;border-radius:999px;
   border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .dcal-sideicon{flex:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;
@@ -81,10 +130,6 @@ window.__ModuleLoader__.load({
 .dcal-sidetimecap{font-size:10px;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-secondary)}
 .dcal-sidetitle{font-size:12px;font-weight:600;line-height:1.35;word-break:break-word;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.dcal-sidegoal{display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--dsw-alias-label-secondary);
-  min-width:0;overflow:hidden}
-.dcal-sidegoal em{font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.dcal-sidegoal i{flex:none}
 .dcal-sidebar2{height:5px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;margin-top:1px}
 .dcal-sidebar2 i{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary);
   transition:width .4s linear}
@@ -178,6 +223,8 @@ window.__ModuleLoader__.load({
   cursor:pointer;user-select:none;text-align:left;color:inherit;min-height:44px}
 .dcal-block:hover{background:var(--dcal-hover)}
 .dcal-block[data-open="true"]{border-color:var(--dsw-alias-brand-primary)}
+/* An untagged block is neutral on purpose: not every hour belongs to a goal. */
+.dcal-block[data-goal="false"]{border-left-color:var(--dsw-alias-border-l2)}
 .dcal-block[data-done="true"]{opacity:.5}
 .dcal-blockmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .dcal-blocktitle{font-size:13px;line-height:1.35;word-break:break-word}
@@ -249,6 +296,20 @@ window.__ModuleLoader__.load({
   background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:6px}
 .dcal-reviewshead{display:flex;align-items:center;gap:8px;font-size:11.5px}
 .dcal-reviewshead b{font-weight:600}
+/* The tracking strip: only rendered when something is actually due, so it never
+   costs a quiet day any height. An overdue row takes the warn colour on its left
+   edge and nothing else -- the row still reads at rest. */
+.dcal-track{border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:7px 10px;margin-bottom:12px;
+  background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:6px}
+.dcal-trackhead{display:flex;align-items:center;gap:8px;font-size:11.5px}
+.dcal-trackhead b{font-weight:600}
+.dcal-trackrow{display:flex;align-items:center;gap:7px;font-size:12px;padding:3px 6px;border-radius:6px;
+  border-left:3px solid transparent;min-height:30px}
+.dcal-trackrow[data-overdue="true"]{border-left-color:var(--dsw-alias-state-warn-primary);
+  background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 7%, transparent)}
+.dcal-tracktitle{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+.dcal-trackmeta{font-size:10.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dcal-trackrow[data-overdue="true"] .dcal-trackmeta{color:var(--dsw-alias-state-warn-primary)}
 .dcal-reviewlist{display:flex;flex-direction:column;gap:4px}
 .dcal-reviewitem{display:flex;align-items:center;gap:8px;font-size:12px;padding:2px 0}
 .dcal-reviewitem span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -302,17 +363,66 @@ window.__ModuleLoader__.load({
 .dcal-goalstat b{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:600}
 .dcal-typebadge{font-size:9.5px;line-height:15px;padding:0 5px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);
   color:var(--dsw-alias-label-secondary);letter-spacing:.04em;flex:none;font-weight:500}
-.dcal-typebadge[data-kind="work"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.dcal-typebadge[data-kind="tracking"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.dcal-typebadge[data-kind="overdue"]{border-color:var(--dsw-alias-state-warn-primary);
+  color:var(--dsw-alias-state-warn-primary)}
 .dcal-typebadge[data-kind="done"]{border-color:var(--dsw-alias-state-success-primary);
   color:var(--dsw-alias-state-success-primary)}
-.dcal-rounds{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:10.5px;
-  color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dcal-round{width:15px;height:15px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);display:flex;
-  align-items:center;justify-content:center;font-size:8.5px;font-style:normal;flex:none}
-.dcal-round[data-state="closed"]{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);
-  color:var(--dsw-alias-bg-base)}
-.dcal-round[data-state="now"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);font-weight:600}
+/* The card's own tracking line: quiet when on schedule, warn-coloured when late. */
+.dcal-trackline{display:flex;align-items:center;gap:6px;font-size:10.5px;
+  color:var(--dsw-alias-label-secondary);padding:2px 0;min-width:0}
+.dcal-tracklinecap{flex:none;font-size:9.5px;line-height:15px;padding:0 5px;border-radius:999px;
+  border:1px solid var(--dsw-alias-border-l1);letter-spacing:.04em}
+.dcal-trackline[data-due="true"]{color:var(--dsw-alias-label-primary)}
+.dcal-trackline[data-overdue="true"]{color:var(--dsw-alias-state-warn-primary);font-weight:600}
+.dcal-trackline[data-overdue="true"] .dcal-tracklinecap{
+  border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-primary)}
+.dcal-goalcard[data-overdue="true"]{border-color:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent)}
+.dcal-goalarchive{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px}
+.dcal-goalarchive span{flex:1;min-width:140px}
+
+/* tracking board -- the fifth tab. Rows, not cards: the page is a queue of things
+   to push, and the two actions are the reason it exists. */
+.dcal-trackview{display:flex;flex-direction:column;gap:14px;max-width:760px}
+.dcal-trackviewhead{display:flex;align-items:baseline;gap:10px;font-size:13px}
+.dcal-trackviewhead b{font-size:16px;font-weight:600}
+.dcal-trackgroup{display:flex;flex-direction:column;gap:8px}
+.dcal-trackgrouphead{display:flex;align-items:baseline;gap:8px;font-size:11.5px;
+  color:var(--dsw-alias-label-secondary);border-bottom:1px solid var(--dsw-alias-border-l1);padding-bottom:4px}
+.dcal-trackgrouphead b{font-weight:600;color:var(--dsw-alias-label-primary)}
+.dcal-trackcard{border:1px solid var(--dsw-alias-border-l1);border-left-width:3px;border-radius:8px;
+  background:var(--dsw-alias-bg-layer-1);padding:9px 11px;display:flex;flex-direction:column;gap:7px}
+.dcal-trackcard[data-state="overdue"]{border-left-color:var(--dsw-alias-state-warn-primary);
+  background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, var(--dsw-alias-bg-layer-1))}
+.dcal-trackcard[data-state="due"]{border-left-color:var(--dsw-alias-brand-primary)}
+.dcal-trackcard[data-state="ok"]{border-left-color:var(--dsw-alias-border-l2)}
+.dcal-trackcard[data-state="done"]{opacity:.7}
+.dcal-trackcardhead{display:flex;align-items:center;gap:7px;font-size:12.5px;min-width:0}
+.dcal-trackcardtitle{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcal-trackcardmeta{font-size:10.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap;flex:none}
+.dcal-trackcard[data-state="overdue"] .dcal-trackcardmeta{color:var(--dsw-alias-state-warn-primary);font-weight:600}
+.dcal-trackbar{height:4px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
+.dcal-trackbar i{display:block;height:100%;border-radius:999px;opacity:.85}
+.dcal-trackcardfoot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px}
+.dcal-trackcadence{display:flex;align-items:center;gap:4px}
+.dcal-trackcardactions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dcal-goalactions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dcal-colorrow{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+/* One checkbox + a cadence, in the create form and in the notebook: tracking is
+   a single optional idea, not a type to pick before you can start. */
+.dcal-trackfield{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;
+  color:var(--dsw-alias-label-primary);cursor:pointer}
+.dcal-trackfield input[type="checkbox"]{flex:none;margin:0;cursor:pointer;min-height:0}
+.dcal-trackfield--notebook{flex-direction:column;align-items:flex-start;gap:4px;cursor:default}
+.dcal-inputnum{width:56px;flex:none;text-align:center}
+.dcal-swatch{width:18px;height:18px;border-radius:999px;border:2px solid transparent;padding:0;cursor:pointer;
+  box-shadow:0 0 0 1px var(--dsw-alias-border-l2)}
+.dcal-swatch[data-on="true"]{border-color:var(--dsw-alias-bg-base);
+  box-shadow:0 0 0 2px var(--dsw-alias-label-primary)}
+.dcal-swatch:disabled{opacity:.5;cursor:default}
+.dcal-swatch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dcal-goaldot{width:8px;height:8px;border-radius:999px;flex:none;display:inline-block}
+.dcal-goalcard[data-done="true"]{opacity:.72}
 .dcal-heat{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,10px);gap:2px;overflow-x:auto;padding-bottom:2px}
 .dcal-heat i{width:10px;height:10px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);
   border:1px solid var(--dsw-alias-border-l1);display:block;cursor:pointer}
@@ -853,7 +963,9 @@ window.__ModuleLoader__.load({
      */
     function BlockCard(props) {
       const { block, goal, open, busy, onSelect, onToggle, onDragStart } = props
-      const kind = KIND_MAP.get(block.kind) ?? KIND_MAP.get('learn')
+      // The block's colour is its goal's colour; an untagged block is neutral.
+      // There is no per-block category any more — see `accentOf`.
+      const accent = accentOf(goal)
       const length = duration(block.start, block.end)
       const records = Array.isArray(block.records) ? block.records : []
       const latest = records.length > 0 ? records[records.length - 1] : null
@@ -862,10 +974,14 @@ window.__ModuleLoader__.load({
         role: 'button',
         tabIndex: 0,
         draggable: true,
-        style: { borderLeftColor: kind.color },
+        // The block's colour is its goal's colour; an untagged block keeps the
+        // theme's own neutral border instead of a hard-coded grey, so it still
+        // looks right in a light or dark skin.
+        style: goal === null || goal === undefined ? undefined : { borderLeftColor: accent },
         'data-open': open === true,
         'data-done': block.status === 'done',
-        'aria-label': `${block.start} 到 ${block.end} ${block.title}`,
+        'data-goal': goal === null || goal === undefined ? 'false' : 'true',
+        'aria-label': `${block.start} 到 ${block.end} ${block.title}${goal ? `，目标 ${goal.title}` : ''}`,
         onClick: () => onSelect(block),
         onKeyDown: event => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -880,7 +996,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dcal-meta' },
           h('span', null, `${block.start}–${block.end}`),
           h('span', null, `· ${length} 分钟`),
-          h('span', { className: 'dcal-chip' }, kind.label),
           goal === null || goal === undefined
             ? null
             : h('span', {
@@ -888,7 +1003,7 @@ window.__ModuleLoader__.load({
               title: `目标：${goal.title}`,
               style: { display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
             },
-            h('i', { className: 'dcal-dot', style: { background: goal.color ?? 'var(--dsw-alias-brand-primary)' } }),
+            h('i', { className: 'dcal-dot', style: { background: accent } }),
             goal.title),
           block.source === 'ai' ? h('span', { className: 'dcal-chip', title: 'AI 排的草稿，可拖动或删除' }, 'AI') : null,
           block.source === 'routine' ? h('span', { className: 'dcal-chip', title: '固定锚点：每天都会出现在这个槽' }, '固定') : null,
@@ -922,11 +1037,11 @@ window.__ModuleLoader__.load({
         onRecordAdd, onRecordEdit, onRecordDelete,
       } = props
       const [title, setTitle] = useState(block.title)
-      const [kind, setKind] = useState(block.kind)
       const [goalId, setGoalId] = useState(block.goalId ?? '')
       const [note, setNote] = useState(block.note ?? '')
       const [start, setStart] = useState(block.start)
       const [end, setEnd] = useState(block.end)
+      const chosenGoal = (goals ?? []).find(goal => goal.id === goalId) ?? null
       const [recordDraft, setRecordDraft] = useState('')
       const [editingRecord, setEditingRecord] = useState(null)
       const [recordEditDraft, setRecordEditDraft] = useState('')
@@ -977,7 +1092,9 @@ window.__ModuleLoader__.load({
         if (title.trim().length === 0 || bad) return
         if (!(await flushRecord())) return
         if (!(await flushEdits())) return
-        onSave({ title: title.trim(), kind, goal_id: goalId || null, note, start, end })
+        // `kind` is not sent at all: the editor no longer has one, and the Host
+        // keeps whatever the block already carried so old data is untouched.
+        onSave({ title: title.trim(), goal_id: goalId || null, note, start, end })
       }
       const close = async () => {
         if (!(await flushRecord())) return
@@ -1017,13 +1134,18 @@ window.__ModuleLoader__.load({
             onChange: event => setEnd(event.target.value),
           })),
         bad ? h('div', { className: 'dcal-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, '结束时间要晚于开始时间') : null,
+        // One choice, not two: the goal is what a block is about, and it is also
+        // what colours it. A per-block category used to sit beside this and asked
+        // the same question twice.
         h('div', { className: 'dcal-editorrow' },
+          h('span', {
+            className: 'dcal-goaldot',
+            'aria-hidden': true,
+            title: chosenGoal === null ? '不挂目标：这块是中性的' : `这块的颜色跟着「${chosenGoal.title}」`,
+            style: { background: accentOf(chosenGoal) },
+          }),
           h('select', {
-            className: 'dcal-select', style: { width: 92 }, value: kind, 'aria-label': '类型',
-            onChange: event => setKind(event.target.value),
-          }, KINDS.map(([id, label]) => h('option', { key: id, value: id }, label))),
-          h('select', {
-            className: 'dcal-select', style: { width: 130 }, value: goalId, 'aria-label': '挂到目标',
+            className: 'dcal-select', style: { width: 168 }, value: goalId, 'aria-label': '挂到目标',
             onChange: event => setGoalId(event.target.value),
           },
           h('option', { value: '' }, '不挂目标'),
@@ -1186,6 +1308,62 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'dcal-btn', 'data-quiet': true, onClick: onCancel }, '取消'))
     }
 
+    /**
+     * Where tracking lives.
+     *
+     * The problem: the day timeline is the main view, the rail is for capture, and
+     * a tracked project must not cost anything on a good day. So this strip follows
+     * the rule the review strip already follows — **it does not exist unless
+     * something is actually due**. No header, no placeholder, no empty state: when
+     * every project is on schedule, the day looks exactly as it did before.
+     *
+     * When it does appear, it appears where the user already looks every morning
+     * (above the timeline, next to anything else awaiting a decision), and each row
+     * carries the two actions tracking is for: push it onto today's calendar, or
+     * say "I moved it forward". Anything quieter than that is not tracking, it is
+     * a list of projects nobody reads.
+     */
+    function TrackingStrip(props) {
+      const { goals, state, busy, onTouch, onSchedule } = props
+      const tracked = (goals ?? []).filter(goal => goal.tracking !== null && goal.tracking !== undefined)
+      const waiting = tracked.filter(goal => goal.tracking.overdue === true || goal.tracking.dueToday === true)
+      if (waiting.length === 0) return null
+      const today = state.today
+      const free = state.days?.[today]?.free ?? []
+      const overdueCount = waiting.filter(goal => goal.tracking.overdue === true).length
+      return h('div', { className: 'dcal-track' },
+        h('div', { className: 'dcal-trackhead' },
+          h('b', null, '跟踪'),
+          h('span', { className: 'dcal-hint' },
+            overdueCount === 0
+              ? '今天该跟一下'
+              : overdueCount === 1 ? '有一个项目超了' : `${overdueCount} 个项目超了`)),
+        waiting.map(goal => {
+          const overdue = goal.tracking.overdue === true
+          return h('div', {
+            key: goal.id,
+            className: 'dcal-trackrow',
+            'data-overdue': overdue ? 'true' : 'false',
+          },
+          h('i', { className: 'dcal-dot', style: { background: accentOf(goal) } }),
+          h('span', { className: 'dcal-tracktitle', title: goal.title }, goal.title),
+          h('span', { className: 'dcal-trackmeta' }, trackLabel(goal.tracking)),
+          h('span', { className: 'dcal-spacer' }),
+          free.length === 0
+            ? h('span', { className: 'dcal-hint', title: '今天 6 块都排满了' }, '今天满了')
+            : h('button', {
+              type: 'button', className: 'dcal-btn', disabled: busy,
+              title: `排进今天第一个空块（${free[0]}）`,
+              onClick: () => onSchedule(goal, today, free[0]),
+            }, '排一块'),
+          h('button', {
+            type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+            title: '记一次推进：从现在起重新计时',
+            onClick: () => onTouch(goal),
+          }, '记一次推进'))
+        }))
+    }
+
     function ReviewStrip(props) {
       const { items, busy, onDone } = props
       const [open, setOpen] = useState(false)
@@ -1215,12 +1393,19 @@ window.__ModuleLoader__.load({
       const {
         state, cursor, selectedId, adding, learning, overKey, windows, busy,
         onSelect, onToggle, onLearn, onCancelLearn, onSave, onDelete, onPool, onRoutine, onReview,
-        onRecordAdd, onRecordEdit, onRecordDelete,
+        onRecordAdd, onRecordEdit, onRecordDelete, onTouch, onSchedule,
         onAdd, onAddStart, onDragStart, onDrop, onDragOver, onDragLeave,
       } = props
       const day = state.days[cursor] ?? { blocks: [] }
       const goalOf = id => (state.goals ?? []).find(goal => goal.id === id) ?? null
       return h('div', null,
+        h(TrackingStrip, {
+          goals: state.goals ?? [],
+          state,
+          busy,
+          onTouch,
+          onSchedule,
+        }),
         h(ReviewStrip, { items: state.reviewsDue ?? [], busy, onDone: onReview }),
         PERIODS.map(([period, label]) => {
           const inPeriod = day.blocks.filter(block => block.period === period)
@@ -1313,6 +1498,10 @@ window.__ModuleLoader__.load({
         state, start, overKey, windows,
         onSelect, onPickSlot, onDragStart, onDrop, onDragOver, onDragLeave,
       } = props
+      // Week and month paint by goal too, so "which project did I touch this
+      // week" is readable from the grid instead of a per-block category.
+      const goalById = new Map((state.goals ?? []).map(goal => [goal.id, goal]))
+      const accentOfBlock = block => accentOf(goalById.get(block.goalId))
       return h('div', { className: 'dcal-weekscroll' },
         h('div', { className: 'dcal-week' },
           h('div', { className: 'dcal-weekhead' },
@@ -1360,7 +1549,7 @@ window.__ModuleLoader__.load({
                       className: 'dcal-weekitem',
                       draggable: true,
                       'data-done': block.status === 'done',
-                      style: { borderLeftColor: (KIND_MAP.get(block.kind) ?? KIND_MAP.get('learn')).color },
+                      style: { borderLeftColor: accentOfBlock(block) },
                       title: block.title,
                       onDragStart: event => onDragStart(event, block),
                     }, block.title))
@@ -1375,6 +1564,7 @@ window.__ModuleLoader__.load({
       const first = monthStart(cursor)
       const gridStart = weekStart(first)
       const cells = Array.from({ length: 42 }, (_, index) => shift(gridStart, index))
+      const goalById = new Map((state.goals ?? []).map(goal => [goal.id, goal]))
       return h('div', null,
         h('div', { className: 'dcal-monthhead' },
           WEEKDAYS.map(label => h('div', { key: label }, label))),
@@ -1395,7 +1585,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dcal-mdots' },
               value.blocks.slice(0, 6).map(block => h('i', {
                 key: block.id,
-                style: { background: (KIND_MAP.get(block.kind) ?? KIND_MAP.get('learn')).color, opacity: block.status === 'done' ? 0.45 : 1 },
+                title: goalById.get(block.goalId)?.title ?? '未挂目标',
+                style: { background: accentOf(goalById.get(block.goalId)), opacity: block.status === 'done' ? 0.45 : 1 },
               }))),
             value.blocks.length > 0
               ? h('div', { className: 'dcal-mmore' }, value.blocks[0].title)
@@ -1678,8 +1869,10 @@ window.__ModuleLoader__.load({
             }, hadBlocks ? '看今天' : '去排一块'))))
       }
 
-      const kind = KIND_MAP.get(focus.kind) ?? KIND_MAP.get('learn')
+      // The rail names the goal being worked on, not a category: "沟通部平台搭建"
+      // tells you what you are doing, "学习" only tells you what you already knew.
       const goal = focus.goalId ? (day.goals ?? []).find(item => item.id === focus.goalId) ?? null : null
+      const accent = accentOf(goal)
       // Overtime is the headline when it happens: a clamped 00:00 hides the one
       // number the state exists to show.
       const bigNumber = current === undefined
@@ -1689,8 +1882,11 @@ window.__ModuleLoader__.load({
       return shell(h('div', { className: 'dcal-side' },
         h('div', { className: 'dcal-sidehead' },
           h('b', null, current === undefined ? '下一块' : isOver ? '该结束了' : '进行中'),
-          h('i', { className: 'dcal-dot', style: { background: kind.color } }),
-          h('span', { className: 'dcal-sidelabel' }, kind.label),
+          h('i', { className: 'dcal-dot', style: { background: accent } }),
+          h('span', {
+            className: 'dcal-sidelabel',
+            title: goal === null ? '这块没挂目标' : `目标：${goal.title}`,
+          }, goal === null ? '未挂目标' : goal.title),
           // State is never colour-only: the closing minutes and completion get a
           // word too, which is what a colour-blind reader sees.
           stateOf === 'ending' ? h('span', { className: 'dcal-sidecap' }, '收尾了') : null,
@@ -1704,11 +1900,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dcal-sidetimecap' },
           current === undefined ? '距开始' : isOver ? '已超时' : '距结束'),
         h('div', { className: 'dcal-sidetitle', title: focus.title }, focus.title),
-        goal === null
-          ? null
-          : h('div', { className: 'dcal-sidegoal', title: `目标：${goal.title}` },
-            h('i', { className: 'dcal-dot', style: { background: goal.color ?? 'var(--dsw-alias-brand-primary)' } }),
-            h('em', null, goal.title)),
         h('div', { className: 'dcal-sidebar2' },
           h('i', { style: { width: `${current === undefined ? 0 : progress}%` } })),
         h('div', { className: 'dcal-sidemeta' },
@@ -1796,7 +1987,7 @@ window.__ModuleLoader__.load({
             key: goal.id, type: 'button', className: 'dcal-topicopt',
             onClick: () => { onTopic(note, 'goal', goal.id); close() },
           },
-          h('i', { className: 'dcal-dot', style: { background: goal.color ?? 'var(--dsw-alias-brand-primary)' } }),
+          h('i', { className: 'dcal-dot', style: { background: accentOf(goal) } }),
           goal.title,
           h('em', null, '目标'))),
           (collections ?? []).map(item => h('button', {
@@ -1987,20 +2178,23 @@ window.__ModuleLoader__.load({
     function GoalForm(props) {
       const { busy, onCancel, onSubmit, groups, defaultGroup } = props
       const [title, setTitle] = useState('')
-      const [kind, setKind] = useState('practice')
-      const [rounds, setRounds] = useState('')
+      // The old form asked "练习 or 工作", which was really "will this end?" — a
+      // question with no good answer at creation time. What it actually bought
+      // was a way to tell the panel "keep an eye on this", so that is all the form
+      // asks now, and it is one optional checkbox.
+      const [track, setTrack] = useState(false)
+      const [every, setEvery] = useState('7')
       // Filing is optional on purpose: a goal may stay loose on the page, so
       // "未分类" is a real choice here, not a placeholder to be corrected later.
       const [groupId, setGroupId] = useState(defaultGroup ?? '')
-      const total = Number(rounds)
-      const planned = kind === 'work' && Number.isInteger(total) && total >= 2 && total <= 99
+      const days = Number(every)
+      const cadence = Number.isInteger(days) && days >= 1 && days <= 90 ? days : 7
       const submit = () => {
         const value = title.trim()
         if (value.length === 0) return
         onSubmit({
           title: value,
-          goal_kind: kind,
-          ...(planned ? { rounds: total } : {}),
+          ...(track ? { track_days: cadence } : {}),
           ...(groupId.length > 0 ? { group_id: groupId } : {}),
         })
       }
@@ -2022,22 +2216,25 @@ window.__ModuleLoader__.load({
             submit()
           },
         }),
-        h('div', { className: 'dcal-kinds' },
-          h('button', {
-            type: 'button', className: 'dcal-kindbtn', 'data-on': kind === 'practice',
-            onClick: () => setKind('practice'),
-          }, '练习 · 一直做'),
-          h('button', {
-            type: 'button', className: 'dcal-kindbtn', 'data-on': kind === 'work',
-            onClick: () => setKind('work'),
-          }, '工作 · 有终点')),
-        kind === 'work'
-          ? h('input', {
-            className: 'dcal-input', type: 'number', min: 2, max: 99, value: rounds,
-            placeholder: '计划几轮？可留空', 'aria-label': '计划轮数',
-            onChange: event => setRounds(event.target.value),
-          })
-          : null,
+        h('label', { className: 'dcal-trackfield' },
+          h('input', {
+            type: 'checkbox',
+            checked: track,
+            'aria-label': '跟踪这个项目',
+            onChange: event => setTrack(event.target.checked),
+          }),
+          h('span', null, '跟踪这个项目'),
+          track
+            ? h(React.Fragment, null,
+              h('span', { className: 'dcal-hint' }, '每'),
+              h('input', {
+                className: 'dcal-input dcal-inputnum',
+                type: 'number', min: 1, max: 90, value: every,
+                'aria-label': '多少天跟一次',
+                onChange: event => setEvery(event.target.value),
+              }),
+              h('span', { className: 'dcal-hint' }, '天跟一次'))
+            : null),
         h('select', {
           className: 'dcal-select', value: groupId, 'aria-label': '归到哪个分类',
           title: '不选就留在页面上，之后也能拖进任何一个盒子',
@@ -2053,9 +2250,9 @@ window.__ModuleLoader__.load({
           }, '添加'),
           h('button', { type: 'button', className: 'dcal-btn', onClick: onCancel }, '取消')),
         h('div', { className: 'dcal-hint' },
-          kind === 'work'
-            ? '按「轮」推进：一轮的活干完了你点一下，它才记成一轮结束。'
-            : '不设终点，只看它有没有在发生。'))
+          track
+            ? `每隔 ${cadence} 天没推进，它就会在日程顶上提醒你；点一下「记一次推进」就重新计时。`
+            : '不跟踪也完全能用：在日历上排它、做完打勾，记录都在。'))
     }
 
     /**
@@ -2284,7 +2481,9 @@ window.__ModuleLoader__.load({
         }
       }
       const peak = Math.max(1, ...[...perDay.values()])
-      const hasWork = goals.some(goal => (goal.kind ?? 'practice') === 'work' && goal.done !== true)
+      // A tracked project is the box-level version of "this is live": it is what
+      // used to be called work-in-flight, and it is the one badge worth the space.
+      const hasTracked = goals.some(goal => goal.tracking !== null && goal.tracking !== undefined && goal.done !== true)
       // One merged bar chart, so it takes the brand colour rather than borrowing
       // one card's colour: the box is not any single goal's colour.
       const heatColor = 'var(--dsw-alias-brand-primary)'
@@ -2315,7 +2514,7 @@ window.__ModuleLoader__.load({
       h('span', { className: 'dcal-boxicon', 'aria-hidden': true }, group.icon || '▣'),
       h('span', { className: 'dcal-boxname', title: group.title }, group.title),
       h('span', { className: 'dcal-boxcount' }, `${goals.length} 个目标`),
-      hasWork ? h('span', { className: 'dcal-boxpin', title: '盒内有正在进行的工作' }, '进行中') : null,
+      hasTracked ? h('span', { className: 'dcal-boxpin', title: '盒内有正在跟踪的项目' }, '跟踪中') : null,
       h('div', { className: 'dcal-boxsum' },
         h('span', null, '近 7 天活跃 ', h('b', null, String(active))),
         h('span', null, '累计 ', h('b', null, String(totalBlocks)), ' 块'),
@@ -2502,8 +2701,25 @@ window.__ModuleLoader__.load({
     function GoalNotebook(props) {
       const {
         goal, busy, today, onClose, onSnapshot, onEntryAdd, onEntryEdit, onEntryDelete, onEntryRestore,
-        onIdeaAdd, onIdeaEdit, onIdeaDelete, notes,
+        onIdeaAdd, onIdeaEdit, onIdeaDelete, onArchive, notes,
       } = props
+      /**
+       * Archiving from inside the notebook. The drawer has to close first: the
+       * goal disappears from the page behind it, so keeping the drawer open would
+       * leave the user reading a card that no longer exists.
+       */
+      const notebookArchive = h('div', { className: 'dcal-goalarchive' },
+        h('span', { className: 'dcal-hint' },
+          goal.done === true
+            ? '已收尾。归档会把它从目标页收起来，记录还在文件里。'
+            : '归档会把它从目标页收起来；只是不想再做了的话，用「收尾」就够了。'),
+        h('button', {
+          type: 'button', className: 'dcal-btn', 'data-danger': true, disabled: busy,
+          onClick: async () => {
+            await onArchive(goal)
+            onClose()
+          },
+        }, '归档'))
       const [progress, setProgress] = useState(goal.progress ?? '')
       const [blockers, setBlockers] = useState(goal.blockers ?? '')
       const [editingField, setEditingField] = useState(null)
@@ -2832,6 +3048,95 @@ window.__ModuleLoader__.load({
         progress: '进展', blocker: '卡点', note: '笔记',
       })[value] ?? '进展'
       const fieldLabel = { progress: '当前进度', blockers: '当前卡点' }
+      /**
+       * The colour is the goal's identity on the calendar, so it is chosen here
+       * rather than in a settings dialog: you change it while looking at the
+       * goal. New goals are already given a distinct colour automatically, so
+       * this row exists for "actually, make it red" — hence a current-colour
+       * swatch followed by a short named palette, one click, saved immediately.
+       */
+      const colorRow = h('div', { className: 'dcal-colorrow' },
+        h('span', { className: 'dcal-hint' }, '颜色'),
+        // The live colour first: a generated hue is not in the named palette, so
+        // without this the current choice would look unselected.
+        PALETTE.some(([value]) => value === accentOf(goal).toLowerCase())
+          ? null
+          : h('span', {
+            className: 'dcal-swatch',
+            'data-on': 'true',
+            title: `当前颜色 ${accentOf(goal)}（自动配的）`,
+            'aria-label': `当前颜色 ${accentOf(goal)}`,
+            style: { background: accentOf(goal), cursor: 'default' },
+          }),
+        PALETTE.map(([value, name]) => h('button', {
+          key: value,
+          type: 'button',
+          className: 'dcal-swatch',
+          'data-on': accentOf(goal).toLowerCase() === value ? 'true' : 'false',
+          title: `用${name}色：挂到这个目标的块和这里都会变`,
+          'aria-label': `目标颜色用${name}色`,
+          disabled: busy,
+          style: { background: value },
+          onClick: async () => {
+            if (goal.color === value) return
+            // `onSnapshot` reports through the drawer's own status strip, so a
+            // failure here only has to keep the state honest.
+            const { ok: saved, reason } = outcome(await onSnapshot({ goal_id: goal.id, color: value }))
+            if (!saved) failWith('颜色没改上，再点一次', reason)
+            else ok(`颜色换成${name}色了`)
+          },
+        })),
+        h('span', { className: 'dcal-hint', style: { flex: 1 } },
+          `现在是${colorName(accentOf(goal))}色，挂在它下面的块就是这个颜色。`))
+      /**
+       * Tracking lives in the notebook, not on the page: the day view already has
+       * one strip that appears when something is due, and this is where you go to
+       * change the cadence or switch it off. Turning it on here is the same single
+       * checkbox as the create form, so there is one idea to learn, not two.
+       */
+      const trackingRow = (() => {
+        const tracking = goal.tracking ?? null
+        const on = tracking !== null
+        const every = tracking?.every ?? 7
+        return h('div', { className: 'dcal-trackfield dcal-trackfield--notebook' },
+          h('label', { className: 'dcal-trackfield' },
+            h('input', {
+              type: 'checkbox',
+              checked: on,
+              disabled: busy,
+              'aria-label': '跟踪这个项目',
+              onChange: async event => {
+                const { ok: saved, reason } = outcome(await onSnapshot(
+                  event.target.checked
+                    ? { goal_id: goal.id, tracking: true }
+                    : { goal_id: goal.id, tracking: false },
+                ))
+                if (!saved) failWith('没改上，再点一次', reason)
+                else ok(event.target.checked ? '开始跟踪了' : '不跟踪了，记录都还在')
+              },
+            }),
+            h('span', null, '跟踪这个项目'),
+            on
+              ? h(React.Fragment, null,
+                h('span', { className: 'dcal-hint' }, '每'),
+                h('input', {
+                  className: 'dcal-input dcal-inputnum',
+                  type: 'number', min: 1, max: 90, value: every,
+                  disabled: busy,
+                  'aria-label': '多少天跟一次',
+                  onChange: async event => {
+                    const days = Number(event.target.value)
+                    if (!Number.isInteger(days) || days < 1 || days > 90) return
+                    const { ok: saved, reason } = outcome(await onSnapshot({ goal_id: goal.id, track_days: days }))
+                    if (!saved) failWith('节奏没改上', reason)
+                  },
+                }),
+                h('span', { className: 'dcal-hint' }, '天跟一次'))
+              : null),
+          on
+            ? h('span', { className: 'dcal-hint' }, trackLabel(tracking))
+            : h('span', { className: 'dcal-hint' }, '超期了会在日程顶上提醒你，平时不占地方。'))
+      })()
       const beginField = which => {
         if (busy) return
         setEditingField(which)
@@ -3024,10 +3329,19 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dcal-mask dcal-goalmask', onClick: close, 'aria-hidden': true }),
         h('div', { className: 'dcal-drawer dcal-goaldrawer', role: 'dialog', 'aria-label': `目标：${goal.title}` },
           h('div', { className: 'dcal-drawerhead' },
-            h('i', { className: 'dcal-dot', style: { background: goal.color ?? 'var(--dsw-alias-brand-primary)' } }),
+            h('i', { className: 'dcal-dot', style: { background: accentOf(goal) } }),
             h('b', { title: goal.title }, goal.title),
-            h('span', { className: 'dcal-typebadge', 'data-kind': (goal.kind ?? 'practice') === 'work' ? 'work' : 'practice' },
-              (goal.kind ?? 'practice') === 'work' ? '工作' : '练习'),
+            // The badge says where the goal stands, not which kind it is: closing
+            // is now something every goal can do, so "已收尾" is the state worth
+            // naming here.
+            goal.done === true
+              ? h('span', { className: 'dcal-typebadge', 'data-kind': 'done' }, '已收尾')
+              : goal.tracking === null || goal.tracking === undefined
+                ? null
+                : h('span', {
+                  className: 'dcal-typebadge',
+                  'data-kind': goal.tracking.overdue === true ? 'overdue' : 'tracking',
+                }, goal.tracking.overdue === true ? '要跟了' : '跟踪中'),
             h('span', { className: 'dcal-spacer' }),
             h('button', {
               type: 'button', className: 'dcal-iconbtn', title: '关闭（没保存的文字会先存下来）',
@@ -3055,10 +3369,15 @@ window.__ModuleLoader__.load({
                 }, '×')),
             h('div', { className: 'dcal-sec' },
               h('div', { className: 'dcal-sechead' },
+                h('b', null, '跟踪'), h('em', null, '多久没动，就提醒一次')),
+              trackingRow),
+            h('div', { className: 'dcal-sec' },
+              h('div', { className: 'dcal-sechead' },
                 h('b', null, '现状'), h('em', null, '覆盖写，只留现在的样子')),
               h('div', { className: 'dcal-snaps' },
                 snapshotField('progress'),
                 snapshotField('blockers')),
+              colorRow,
               h('div', { className: 'dcal-actions' },
                 h('button', {
                   type: 'button', className: 'dcal-btn', 'data-primary': true,
@@ -3202,8 +3521,12 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'dcal-tltext' },
                       h('div', { className: 'dcal-md' }, renderMarkdown(note.text))))))),
             h('div', { className: 'dcal-drawerhint' },
-              '四个栏各管一件事：现状覆盖写，点子越攒越多、用掉就收起，时间线只追加。'
-              + '都能写 markdown，点一下变原文编辑。AI 也能读这些，你说改它才改。'))))
+              '四栏各管一件事：现状覆盖写，点子越攒越多、用掉就收起，时间线只追加。'
+              + '都能写 markdown，点一下变原文编辑。AI 也能读这些，你说改它才改。'),
+            // Archiving belongs here, not on the card: it is the one action that
+            // makes a goal disappear, so it lives where you go to decide a goal is
+            // over, next to the state that says so.
+            notebookArchive)))
     }
 
     function GoalView(props) {
@@ -3212,16 +3535,27 @@ window.__ModuleLoader__.load({
         onSnapshot, onEntryAdd, onEntryEdit, onEntryDelete, onEntryRestore,
         onIdeaAdd, onIdeaEdit, onIdeaDelete,
         onGoalMove, onGoalOrder, onGroupCreate, onGroupUpdate, onGroupDelete, onGroupToggle, onGroupOrder,
+        openOnMount, onConsumed,
       } = props
       const [scheduling, setScheduling] = useState(null)
       const [openGoal, setOpenGoal] = useState(null)
+      // "Open this notebook" arriving from another tab: adopted once, then the
+      // parent is told so switching tabs again does not re-open it.
+      useEffect(() => {
+        if (openOnMount === null || openOnMount === undefined) return
+        setOpenGoal(openOnMount)
+        onConsumed?.()
+      }, [openOnMount, onConsumed])
       // The box being renamed, or the "new box" form: never both at once.
       const [renaming, setRenaming] = useState(null)
       const [creatingBox, setCreatingBox] = useState(false)
       const [overKey, setOverKey] = useState(null)
       const goals = state.goals ?? []
       const days = Object.keys(state.days).sort()
-      const colorOf = goal => goal.color ?? '#4f7cff'
+      // The card's accent is the goal's own colour; a goal with no colour yet
+      // (a stale document, a hand-edited file) falls back to the neutral, never
+      // to a specific palette entry that would imply an identity it does not have.
+      const colorOf = goal => accentOf(goal)
       // The drawer covers the card while it is open, so this button only ever
       // opens: a "收起" label here would be a control the user cannot reach.
       const pageButton = goal => h('button', {
@@ -3309,39 +3643,133 @@ window.__ModuleLoader__.load({
       const plannedToday = goal =>
         (state.days[state.today]?.blocks ?? []).filter(block => block.goalId === goal.id)
 
-      const currentRound = goal => {
-        const since = typeof goal.roundStartedAt === 'string' ? goal.roundStartedAt : null
-        let planned = 0
-        let done = 0
-        for (const day of days) {
-          if (since !== null && day < since) continue
-          for (const block of state.days[day].blocks) {
-            if (block.goalId !== goal.id) continue
-            planned += 1
-            if (block.status === 'done') done += 1
-          }
-        }
-        return { planned, done }
+      /**
+       * The tracking strip on a card. Deliberately quiet on schedule and loud when
+       * late, because the only question it answers is "am I still pushing this".
+       * A tracked goal always shows its cadence; the alarm is the overdue state.
+       */
+      const trackRow = goal => {
+        const tracking = goal.tracking
+        if (tracking === null || tracking === undefined) return null
+        const overdue = tracking.overdue === true
+        const dueToday = tracking.dueToday === true
+        return h('div', {
+          className: 'dcal-trackline',
+          'data-overdue': overdue ? 'true' : 'false',
+          'data-due': dueToday ? 'true' : 'false',
+          title: overdue
+            ? `上一轮推进是 ${tracking.lastTouch ?? '还没记过'}，已经超了 ${tracking.daysSince - tracking.every} 天`
+            : `每 ${tracking.every} 天跟一次`,
+        },
+        h('span', { className: 'dcal-tracklinecap' }, '跟踪'),
+        h('span', null, trackLabel(tracking)),
+        h('span', { className: 'dcal-spacer' }),
+        // Both actions live only where the strip already is: an overdue project
+        // is the one moment they are worth screen space.
+        overdue
+          ? h('button', {
+            type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+            title: '记一次推进：从现在起重新计时',
+            onClick: () => onGoalUpdate({ goal_id: goal.id, touch: true }, '记下了一次推进'),
+          }, '记一次推进')
+          : null)
       }
 
-      const roundStrip = goal => {
-        const round = goal.round ?? 1
-        const total = goal.rounds
+      /** The one primary action when a tracked goal is late: get it onto a day. */
+      const trackCta = goal => {
+        if (goal.tracking === null || goal.tracking === undefined || goal.tracking.overdue !== true) return null
+        return h('button', {
+          type: 'button', className: 'dcal-btn', 'data-primary': true, disabled: busy,
+          title: '把「跟踪：目标名」排进今天第一个空块',
+          onClick: () => setScheduling(current => (current === goal.id ? null : goal.id)),
+        }, scheduling === goal.id ? '收起排程' : '排一块')
+      }
+
+      /**
+       * Every goal card, tracked or not. One card shape instead of two: the only
+       * difference tracking makes is the strip and the primary action, and drawing
+       * two components was what made "work vs practice" feel like a type system
+       * when it was really one boolean.
+       */
+      const goalCard = goal => {
+        const stats = statsFor(goal)
+        const color = colorOf(goal)
+        const todayPlan = plannedToday(goal)
         const finished = goal.done === true
-        if (total === null || total === undefined) {
-          return [h('span', { key: 'label' }, finished ? '已收尾' : `第 ${round} 轮`)]
-        }
-        const dots = []
-        for (let number = 1; number <= total; number += 1) {
-          const stateOfDot = number < round || (finished && number <= round)
-            ? 'closed'
-            : number === round ? 'now' : 'open'
-          dots.push(h('i', {
-            key: number, className: 'dcal-round', 'data-state': stateOfDot, title: `第 ${number} 轮`,
-          }, String(number)))
-        }
-        dots.push(h('span', { key: 'label' }, finished ? `共 ${total} 轮 · 已收尾` : `第 ${round}/${total} 轮`))
-        return dots
+        const tracking = goal.tracking ?? null
+        const overdue = tracking?.overdue === true
+        return h('div', {
+          key: goal.id,
+          className: 'dcal-goalcard',
+          'data-done': finished ? 'true' : 'false',
+          'data-overdue': overdue ? 'true' : 'false',
+          draggable: true,
+          onDragStart: event => onGoalDragStart(event, goal),
+        },
+          h('div', { className: 'dcal-goalhead' },
+            h('i', { className: 'dcal-dot', style: { background: color } }),
+            h('span', { title: goal.title }, goal.title),
+            finished
+              ? h('span', { className: 'dcal-typebadge', 'data-kind': 'done' }, '已收尾')
+              : tracking === null
+                ? null
+                : h('span', {
+                  className: 'dcal-typebadge',
+                  'data-kind': overdue ? 'overdue' : 'tracking',
+                }, overdue ? '要跟了' : '跟踪中'),
+            h('span', { className: 'dcal-spacer' }),
+            pageButton(goal)),
+          trackRow(goal),
+          h('div', { className: 'dcal-goalstat' },
+            h('span', null, h('b', null, String(stats.total)), ' 次完成'),
+            h('span', null, h('b', null, String(stats.dayCount)), ' 天'),
+            h('span', null, '近 7 天 ', h('b', null, String(stats.weekCount))),
+            todayPlan.length > 0
+              ? h('span', null, `今天已排 ${todayPlan.length} 块 · ${todayPlan.map(block => block.start).join('、')}`)
+              : null,
+            stats.missed > 0
+              ? h('span', null, `${stats.missed} 块排了没做`)
+              : null,
+            finished
+              ? h('span', null, '这个目标已经收尾')
+              : h('span', null, stats.streak > 1 ? `连续 ${stats.streak} 天` : stats.dayCount > 0 ? '今天就接上' : '还没开始')),
+          heat(stats, color),
+          legend(color),
+          peek(goal),
+          h('div', { className: 'dcal-goalactions' },
+            finished
+              ? h('button', {
+                type: 'button', className: 'dcal-btn', disabled: busy,
+                onClick: () => onGoalUpdate({ goal_id: goal.id, goal_done: false }, '已重新打开这个目标'),
+              }, '重新打开')
+              : h(React.Fragment, null,
+                trackCta(goal),
+                // An overdue goal leads with "排一块"; an on-schedule one keeps the
+                // quieter schedule button so the row does not shout on a good day.
+                overdue ? null : scheduleButton(goal),
+                tracking === null
+                  ? h('button', {
+                    type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+                    title: '开始跟踪：告诉面板这个项目要隔多久推一次',
+                    onClick: () => onGoalUpdate({ goal_id: goal.id, tracking: true }, '开始跟踪了，每 7 天提醒一次'),
+                  }, '开始跟踪')
+                  : null,
+                h('button', {
+                  type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+                  title: '不再做了，但记录还留在页面上；归档在笔记本里',
+                  onClick: () => onGoalUpdate({ goal_id: goal.id, goal_done: true }, '这个目标收尾了'),
+                }, '收尾'))),
+          // Archiving only appears once the goal is closed: at that point putting
+          // it away is the natural next step, and it costs nothing while the goal
+          // is live. Before this, 归档 was buried in a menu whose other entries all
+          // had better homes.
+          finished ? archiveNote(goal) : null,
+          scheduler(goal),
+          goal.note ? h('div', { className: 'dcal-goalempty' }, goal.note) : null,
+          stats.recent.length === 0
+            ? h('div', { className: 'dcal-goalempty' }, '还没在这个目标上完成过块。')
+            : h('div', { className: 'dcal-recent' },
+              stats.recent.map(hit => h('span', { key: hit.day }, `${hit.day.slice(5)} ×${hit.count}`))))
       }
 
       const heat = (stats, color) => h('div', { className: 'dcal-heat' },
@@ -3364,109 +3792,6 @@ window.__ModuleLoader__.load({
         h('b', { style: { background: color, opacity: 1 } }),
         h('span', null, '多'))
 
-      const workCard = goal => {
-        const stats = statsFor(goal)
-        const round = currentRound(goal)
-        const todayPlan = plannedToday(goal)
-        const current = goal.round ?? 1
-        const closed = goal.roundLog ?? []
-        const last = closed.length > 0 ? closed[closed.length - 1] : null
-        const color = colorOf(goal)
-        const finished = goal.done === true
-        const lastRound = goal.rounds !== null && goal.rounds !== undefined && current >= goal.rounds
-        return h('div', {
-          key: goal.id,
-          className: 'dcal-goalcard',
-          draggable: true,
-          onDragStart: event => onGoalDragStart(event, goal),
-        },
-          h('div', { className: 'dcal-goalhead' },
-            h('i', { className: 'dcal-dot', style: { background: color } }),
-            h('span', { title: goal.title }, goal.title),
-            h('span', {
-              className: 'dcal-typebadge',
-              'data-kind': finished ? 'done' : 'work',
-            }, finished ? '已收尾' : '工作'),
-            h('span', { className: 'dcal-spacer' }),
-            pageButton(goal),
-            goalMenu(goal)),
-          h('div', { className: 'dcal-rounds' }, roundStrip(goal)),
-          h('div', { className: 'dcal-goalstat' },
-            h('span', null, '本轮 ', h('b', null, String(round.done)), `/${round.planned} 块`),
-            h('span', null, '累计 ', h('b', null, String(stats.total)), ` 块 · ${stats.dayCount} 天`),
-            h('span', null, '近 7 天 ', h('b', null, String(stats.weekCount))),
-            todayPlan.length > 0
-              ? h('span', null, `今天已排 ${todayPlan.length} 块 · ${todayPlan.map(block => block.start).join('、')}`)
-              : null,
-            !finished && typeof goal.roundStartedAt === 'string'
-              ? h('span', null, `本轮始于 ${goal.roundStartedAt.slice(5)}`)
-              : null,
-            last !== null && last.at !== null ? h('span', null, `上一轮收于 ${last.at.slice(5)}`) : null),
-          heat(stats, color),
-          legend(color),
-          peek(goal),
-          h('div', { className: 'dcal-goalactions' },
-            finished
-              ? h('button', {
-                type: 'button', className: 'dcal-btn', disabled: busy,
-                onClick: () => onGoalUpdate({ goal_id: goal.id, goal_done: false }, '已重新打开这个工作'),
-              }, '重新打开')
-              : h(React.Fragment, null,
-                scheduleButton(goal),
-                h('button', {
-                  type: 'button', className: 'dcal-btn', 'data-primary': true, disabled: busy,
-                  onClick: () => onGoalUpdate({ goal_id: goal.id, advance_round: true },
-                    lastRound ? '这个工作收尾了' : `已进入第 ${current + 1} 轮`),
-                }, lastRound ? `第 ${current} 轮做完 · 收尾` : `第 ${current} 轮做完 → 第 ${current + 1} 轮`),
-                h('button', {
-                  type: 'button', className: 'dcal-btn', disabled: busy,
-                  onClick: () => onGoalUpdate({ goal_id: goal.id, goal_done: true }, '这个工作收尾了'),
-                }, '直接收尾'))),
-          scheduler(goal),
-          goal.note ? h('div', { className: 'dcal-goalempty' }, goal.note) : null,
-          h('div', { className: 'dcal-goalempty' },
-            '工作按轮推进：这一轮的活干完了你点一下，才记成一轮结束；块打勾不算。'))
-      }
-
-      const practiceCard = goal => {
-        const stats = statsFor(goal)
-        const color = colorOf(goal)
-        const todayPlan = plannedToday(goal)
-        return h('div', {
-          key: goal.id,
-          className: 'dcal-goalcard',
-          draggable: true,
-          onDragStart: event => onGoalDragStart(event, goal),
-        },
-          h('div', { className: 'dcal-goalhead' },
-            h('i', { className: 'dcal-dot', style: { background: color } }),
-            h('span', { title: goal.title }, goal.title),
-            h('span', { className: 'dcal-typebadge', 'data-kind': 'practice' }, '练习'),
-            h('span', { className: 'dcal-spacer' }),
-            pageButton(goal),
-            goalMenu(goal)),
-          h('div', { className: 'dcal-goalstat' },
-            h('span', null, h('b', null, String(stats.total)), ' 次完成'),
-            h('span', null, h('b', null, String(stats.dayCount)), ' 天'),
-            h('span', null, '近 7 天 ', h('b', null, String(stats.weekCount))),
-            todayPlan.length > 0
-              ? h('span', null, `今天已排 ${todayPlan.length} 块 · ${todayPlan.map(block => block.start).join('、')}`)
-              : null,
-            stats.missed > 0
-              ? h('span', null, `${stats.missed} 块排了没做`)
-              : null,
-            h('span', null, stats.streak > 1 ? `连续 ${stats.streak} 天` : stats.dayCount > 0 ? '今天就接上' : '还没开始')),
-          heat(stats, color),
-          legend(color),
-          peek(goal),
-          h('div', { className: 'dcal-goalactions' }, scheduleButton(goal)),
-          scheduler(goal),
-          stats.recent.length === 0
-            ? h('div', { className: 'dcal-goalempty' }, '还没在这个目标上完成过块。')
-            : h('div', { className: 'dcal-recent' },
-              stats.recent.map(hit => h('span', { key: hit.day }, `${hit.day.slice(5)} ×${hit.count}`))))
-      }
-
       const untagged = days.reduce((sum, day) =>
         sum + state.days[day].blocks.filter(block => block.status === 'done' && !block.goalId).length, 0)
 
@@ -3476,30 +3801,30 @@ window.__ModuleLoader__.load({
 
       /**
        * Default open/closed per box, used until the user makes a choice for that
-       * box. A box with work in flight or activity this week is worth showing;
-       * an idle one folds to a single row. Work boxes come first on the shelf.
+       * box. A box with a tracked project or activity this week is worth showing;
+       * an idle one folds to a single row. Tracked boxes come first on the shelf.
        */
+      const anywhereTracked = goal => goal.tracking !== null && goal.tracking !== undefined && goal.done !== true
       const isOpen = group => {
         if (group.collapsed !== null && group.collapsed !== undefined) return group.collapsed === false
         const held = byGroup(group.id)
         const active = held.some(goal => statsFor(goal).weekCount > 0)
-        const working = held.some(goal => (goal.kind ?? 'practice') === 'work' && goal.done !== true)
-        return active || working
+        return active || held.some(anywhereTracked)
       }
       const shelf = groups
         .map((group, index) => ({ group, index }))
         .sort((left, right) => {
-          // Work in flight pulls its box up; otherwise the explicit order wins.
-          const workOf = entry => byGroup(entry.group.id)
-            .some(goal => (goal.kind ?? 'practice') === 'work' && goal.done !== true) ? 0 : 1
-          const byWork = workOf(left) - workOf(right)
-          if (byWork !== 0) return byWork
+          // A box holding a tracked project pulls itself up; the point of the box
+          // is "the things I am actually pushing come first".
+          const trackedOf = entry => byGroup(entry.group.id).some(anywhereTracked) ? 0 : 1
+          const byTracked = trackedOf(left) - trackedOf(right)
+          if (byTracked !== 0) return byTracked
           const byOrder = (left.group.order ?? left.index) - (right.group.order ?? right.index)
           return byOrder !== 0 ? byOrder : left.index - right.index
         })
         .map(entry => entry.group)
 
-      const card = goal => ((goal.kind ?? 'practice') === 'work' ? workCard(goal) : practiceCard(goal))
+      const card = goalCard
       /**
        * Card order inside a box, exactly as asked: active in the last seven days
        * first, then unfinished before finished, then the user's own order. The
@@ -3511,9 +3836,9 @@ window.__ModuleLoader__.load({
         .sort((left, right) => {
           const activeOf = entry => (statsFor(entry.goal).weekCount > 0 ? 0 : 1)
           const finishedOf = entry => {
-            if ((entry.goal.kind ?? 'practice') === 'work') return entry.goal.done === true ? 1 : 0
-            // A practice goal is never "finished": it is live, or it has lapsed.
-            return 0
+            // Closing is a state every goal can be in now, so a closed practice
+            // sinks exactly like a shipped work: the page leads with live things.
+            return entry.goal.done === true ? 1 : 0
           }
           const orderOf = entry => entry.goal.order ?? Number.MAX_SAFE_INTEGER
           return activeOf(left) - activeOf(right)
@@ -3625,40 +3950,38 @@ window.__ModuleLoader__.load({
         await onGoalMove(payload.id, null)
       }
 
-      const goalMenu = goal => h(PopMenu, {
-        label: '⋯',
-        title: '这个目标的操作',
-        busy,
-        items: [
-          { key: 'schedule', label: '排进日程', onSelect: () => setScheduling(goal.id) },
-          { key: 'page', label: '笔记本（进度 / 卡点 / 点子）', onSelect: () => setOpenGoal(goal.id) },
-          // Catching a thought is the one thing worth a shorter path than the
-          // page itself: this opens the notebook with the idea composer already
-          // focused, so "I just thought of something" is one click, not three.
-          { key: 'idea', label: '记一个点子', onSelect: () => setOpenGoal({ id: goal.id, composing: true }) },
-          ...groups
-            .filter(group => group.id !== (goal.groupId ?? null))
-            .map(group => ({
-              key: `to-${group.id}`,
-              label: `移到「${group.title}」`,
-              onSelect: () => onGoalMove(goal.id, group.id),
-            })),
-          ...((goal.groupId ?? null) === null
-            ? []
-            : [{ key: 'unfile', label: '移出盒子，放到页面上', onSelect: () => onGoalMove(goal.id, null) }]),
-          { key: 'archive', label: '归档', danger: true, onSelect: () => onArchive(goal) },
-        ],
-      })
+      /**
+       * There is no ⋯ menu on a card any more.
+       *
+       * Every entry it held had a better home already: 排进日程 is the button under
+       * the card, 笔记本 is the one in its corner, 记一个点子 is inside the notebook,
+       * and moving between boxes is a drag. That left 归档 as the only thing a menu
+       * was needed for — one rarely-used destructive action, behind a click that
+       * made the other four look useful.
+       *
+       * So 归档 lives where a finished thing actually ends up: inside the notebook
+       * (always), and on the card only once the goal is 已收尾 — at that point
+       * "put it away" is the natural next step, and it is not competing with the
+       * daily actions for attention.
+       */
+      const archiveNote = goal => h('div', { className: 'dcal-goalarchive' },
+        h('span', { className: 'dcal-hint' },
+          goal.done === true
+            ? '已收尾。归档会把它从目标页收起来，记录还在文件里。'
+            : '归档会把它从目标页收起来；只是不想再做了的话，用「收尾」就够了。'),
+        h('button', {
+          type: 'button', className: 'dcal-btn', 'data-danger': true, disabled: busy,
+          onClick: () => onArchive(goal),
+        }, '归档'))
 
       /**
-       * Reordering must not offer a move the shelf will not show. Work boxes are
-       * pinned above the rest, so "up" past one of those is a no-op that would
-       * look broken; those entries are disabled with the reason instead.
+       * Reordering must not offer a move the shelf will not perform. Boxes holding
+       * a tracked project float above the rest, so "up" past one of those is a
+       * no-op that would look broken; those entries are disabled with the reason
+       * instead of silently doing nothing.
        */
-      const pinnedFloor = shelf.findIndex(item => byGroup(item.id)
-        .some(goal => (goal.kind ?? 'practice') === 'work' && goal.done !== true))
-      const pinnedCount = shelf.filter(item => byGroup(item.id)
-        .some(goal => (goal.kind ?? 'practice') === 'work' && goal.done !== true)).length
+      const trackedBox = item => byGroup(item.id).some(anywhereTracked)
+      const pinnedCount = shelf.filter(trackedBox).length
       const moveBy = (group, delta) => {
         const ids = shelf.map(item => item.id)
         const at = ids.indexOf(group.id)
@@ -3667,15 +3990,13 @@ window.__ModuleLoader__.load({
         ids.splice(to, 0, ids.splice(at, 1)[0])
         onGroupOrder(ids)
       }
-      /** A box may not move above the pinned work block unless it is part of it. */
+      /** A box may not move above the tracked block unless it is part of it. */
       const canMove = (group, delta) => {
         const at = shelf.findIndex(item => item.id === group.id)
         if (at < 0) return false
         const to = at + delta
         if (to < 0 || to >= shelf.length) return false
-        const isWorkBox = pinnedFloor >= 0
-          && shelf.slice(0, pinnedCount).some(item => item.id === group.id)
-        if (isWorkBox) return true
+        if (trackedBox({ id: group.id })) return true
         return to >= pinnedCount
       }
 
@@ -3690,7 +4011,7 @@ window.__ModuleLoader__.load({
             key: 'up',
             label: '上移一层',
             disabled: !canMove(group, -1),
-            hint: canMove(group, -1) ? undefined : '工作型盒子固定在最前面',
+            hint: canMove(group, -1) ? undefined : '有点着跟踪项目的盒子固定在最前面',
             onSelect: () => moveBy(group, -1),
           },
           {
@@ -3862,12 +4183,246 @@ window.__ModuleLoader__.load({
               onIdeaAdd,
               onIdeaEdit,
               onIdeaDelete,
+              onArchive,
             })
           })())
     }
 
-    function CalendarPage() {
-      const [view, setView] = useState('day')
+    /**
+     * The tracking board: the fifth tab.
+     *
+     * The day view answers "what am I doing today", the goals page answers "where
+     * does everything stand". Neither answers the only question a tracked project
+     * raises: **which of these is falling behind, and which did I just push**.
+     *
+     * So this page is a board, ordered by urgency rather than by filing: late
+     * first (most late first), then due today, then the ones counting down. Each
+     * row carries the same two actions as the day strip — put a block on it, or
+     * record a touch — because a board that only reports is a report, and a report
+     * is not a tool you open twice.
+     *
+     * Untracked goals are not on this page at all. It is a board of the things you
+     * are pushing, not a second copy of the goals page.
+     */
+    /**
+     * The board's headline, stated as the one thing worth knowing: how many are
+     * late, or else that nothing is. A board that opens with a count is a board you
+     * can read from across the room.
+     */
+    function latestHeadline(sorted) {
+      const late = sorted.filter(goal => goal.tracking.overdue === true).length
+      const due = sorted.filter(goal => goal.tracking.dueToday === true).length
+      if (late > 0) return `${late} 个在超期`
+      if (due > 0) return `今天有 ${due} 个该跟`
+      return '都在节奏里'
+    }
+
+    function TrackView(props) {
+      const { state, busy, onGoalUpdate, onOpenGoal, onSchedule, onTouch } = props
+      const [everyDraft, setEveryDraft] = useState({})
+      const tracked = (state.goals ?? []).filter(goal => goal.tracking !== null && goal.tracking !== undefined)
+      const done = tracked.filter(goal => goal.done === true)
+      const live = tracked.filter(goal => goal.done !== true)
+      const rank = goal => {
+        const tracking = goal.tracking
+        if (tracking.overdue === true) return 0
+        if (tracking.dueToday === true) return 1
+        return 2
+      }
+      const sorted = live.slice().sort((left, right) => {
+        const byRank = rank(left) - rank(right)
+        if (byRank !== 0) return byRank
+        // Within a group the most pressing first: the longest silence leads.
+        const bySilence = (right.tracking.daysSince ?? 0) - (left.tracking.daysSince ?? 0)
+        if (bySilence !== 0) return bySilence
+        return (left.order ?? 0) - (right.order ?? 0)
+      })
+      const late = sorted.filter(goal => rank(goal) === 0)
+      const today = state.today
+      const free = state.days?.[today]?.free ?? []
+
+      /** One row. The two buttons are the reason this page exists. */
+      const row = goal => {
+        const tracking = goal.tracking
+        const overdue = tracking.overdue === true
+        const dueToday = tracking.dueToday === true
+        // The bar shows how much of the cadence has been used. A tracked project
+        // with no touch yet has no bar to draw, so it gets none rather than a
+        // full one that would read as "about to be late".
+        const used = tracking.daysSince === null
+          ? null
+          : Math.min(100, Math.round((tracking.daysSince / tracking.every) * 100))
+        return h('div', {
+          key: goal.id,
+          className: 'dcal-trackcard',
+          'data-state': overdue ? 'overdue' : dueToday ? 'due' : 'ok',
+        },
+        h('div', { className: 'dcal-trackcardhead' },
+          h('i', { className: 'dcal-dot', style: { background: accentOf(goal) } }),
+          h('b', { className: 'dcal-trackcardtitle', title: goal.title }, goal.title),
+          overdue
+            ? h('span', { className: 'dcal-typebadge', 'data-kind': 'overdue' }, '要跟了')
+            : dueToday
+              ? h('span', { className: 'dcal-typebadge', 'data-kind': 'tracking' }, '今天该跟')
+              : null,
+          h('span', { className: 'dcal-spacer' }),
+          h('span', { className: 'dcal-trackcardmeta' }, trackLabel(tracking))),
+        used === null
+          ? null
+          : h('div', { className: 'dcal-trackbar', title: `用了 ${used}% 的间隔` },
+            h('i', {
+              style: {
+                width: `${used}%`,
+                background: overdue
+                  ? 'var(--dsw-alias-state-warn-primary)'
+                  : accentOf(goal),
+              },
+            })),
+        h('div', { className: 'dcal-trackcardfoot' },
+          h('span', { className: 'dcal-hint' },
+            tracking.due === null ? '还没记过推进' : `下次 ${tracking.due.slice(5)}`),
+          h('span', { className: 'dcal-spacer' }),
+          h('span', { className: 'dcal-trackcadence' },
+            h('span', { className: 'dcal-hint' }, '每'),
+            h('input', {
+              className: 'dcal-input dcal-inputnum',
+              type: 'number', min: 1, max: 90,
+              value: everyDraft[goal.id] ?? String(tracking.every),
+              disabled: busy,
+              'aria-label': `「${goal.title}」多少天跟一次`,
+              onChange: event => setEveryDraft(current => ({ ...current, [goal.id]: event.target.value })),
+              onBlur: event => {
+                const days = Number(event.target.value)
+                setEveryDraft(current => {
+                  const copy = { ...current }
+                  delete copy[goal.id]
+                  return copy
+                })
+                if (!Number.isInteger(days) || days < 1 || days > 90 || days === tracking.every) return
+                onGoalUpdate({ goal_id: goal.id, track_days: days }, `改成每 ${days} 天跟一次`)
+              },
+            }),
+            h('span', { className: 'dcal-hint' }, '天')),
+          h('button', {
+            type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+            title: '打开笔记本',
+            onClick: () => onOpenGoal(goal.id),
+          }, '笔记本')),
+        h('div', { className: 'dcal-trackcardactions' },
+          free.length === 0
+            ? h('span', { className: 'dcal-hint' }, '今天 6 块都排满了，去日历里挪一块')
+            : h('button', {
+              type: 'button', className: 'dcal-btn',
+              'data-primary': overdue ? true : undefined,
+              disabled: busy,
+              title: `排进今天第一个空块（${free[0]}）`,
+              onClick: () => onSchedule(goal, today, free[0]),
+            }, '排一块'),
+          h('button', {
+            type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+            title: '记一次推进：从现在起重新计时',
+            onClick: () => onTouch(goal),
+          }, '记一次推进'),
+          h('span', { className: 'dcal-spacer' }),
+          h('button', {
+            type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+            title: '不再跟踪了，但目标和记录都留着',
+            onClick: () => onGoalUpdate({ goal_id: goal.id, tracking: false }, '不跟踪了，记录都还在'),
+          }, '停止跟踪')))
+      }
+
+      if (tracked.length === 0) {
+        return h('div', { className: 'dcal-card' },
+          h('div', { className: 'dcal-goalhead' }, h('span', null, '还没有跟踪中的项目')),
+          h('div', { className: 'dcal-goalempty' },
+            '在目标页点上「开始跟踪」，或者新建目标时勾一下「跟踪这个项目」。'
+            + '它就会带着一个节奏出现在这里：多久没推进、下次什么时候该跟。'))
+      }
+
+      return h('div', { className: 'dcal-trackview' },
+        h('div', { className: 'dcal-trackviewhead' },
+          h('b', null, latestHeadline(sorted)),
+          h('span', { className: 'dcal-spacer' }),
+          h('span', { className: 'dcal-hint' },
+            `${live.length} 个在跟${done.length > 0 ? ` · ${done.length} 个已收尾` : ''}`)),
+        // Today's block capacity is the real constraint on a board that places
+        // blocks: saying how many slots are left stops "排一块" from being a
+        // promise the day cannot keep.
+        h('div', { className: 'dcal-hint', style: { marginBottom: 10 } },
+          free.length === 0
+            ? '今天 6 块都排满了：还能推进，但排不进新的块了。'
+            : `${today.slice(5)} 还有 ${free.length} 个空块可以排。`),
+        late.length > 0
+          ? h('div', { className: 'dcal-trackgroup' },
+            h('div', { className: 'dcal-trackgrouphead' },
+              h('b', null, '该跟了'),
+              h('span', { className: 'dcal-hint' }, `${late.length} 个`)),
+            late.map(row))
+          : null,
+        (() => {
+          const rest = sorted.filter(goal => rank(goal) !== 0)
+          if (rest.length === 0) return null
+          return h('div', { className: 'dcal-trackgroup' },
+            h('div', { className: 'dcal-trackgrouphead' },
+              h('b', null, late.length > 0 ? '还在节奏里' : '全部在节奏里'),
+              h('span', { className: 'dcal-hint' }, `${rest.length} 个`)),
+            rest.map(row))
+        })(),
+        done.length > 0
+          ? h('div', { className: 'dcal-trackgroup' },
+            h('div', { className: 'dcal-trackgrouphead' },
+              h('b', null, '已收尾'),
+              h('span', { className: 'dcal-hint' }, `${done.length} 个`)),
+            done.map(goal => h('div', {
+              key: goal.id, className: 'dcal-trackcard', 'data-state': 'done',
+            },
+            h('div', { className: 'dcal-trackcardhead' },
+              h('i', { className: 'dcal-dot', style: { background: accentOf(goal) } }),
+              h('b', { className: 'dcal-trackcardtitle' }, goal.title),
+              h('span', { className: 'dcal-typebadge', 'data-kind': 'done' }, '已收尾'),
+              h('span', { className: 'dcal-spacer' }),
+              h('button', {
+                type: 'button', className: 'dcal-btn', 'data-quiet': true, disabled: busy,
+                onClick: () => onGoalUpdate({ goal_id: goal.id, goal_done: false }, '已重新打开'),
+              }, '重新打开')))))
+          : null)
+    }
+
+    /**
+     * Did the write actually land?
+     *
+     * The dangerous case is not an error: it is a Host that predates the field the
+     * panel just sent. It answers `ok: true`, ignores the key it has never heard
+     * of, and the panel announces success. The user then finds an empty board and
+     * no explanation.
+     *
+     * So for the writes whose whole point is a NEW field, check the echo. Each
+     * check here is one line and names the exact thing that failed to save.
+     */
+    const unappliedWrite = (action, payload, response) => {
+      // The route answers the action's own result, so the goal sits at the top
+      // level of the response — not under a wrapper.
+      const goal = response?.goal
+      if (action === 'goal_update' && goal !== undefined) {
+        if (payload.tracking !== undefined || payload.track_days !== undefined) {
+          const every = payload.track_days ?? (typeof payload.tracking === 'object' ? payload.tracking?.every : null)
+          const wanted = payload.tracking === false ? null : (every ?? 7)
+          const landed = goal.tracking === null || goal.tracking === undefined ? null : goal.tracking.every
+          if (landed !== wanted) {
+            return '跟踪没存上：服务端还是旧版本。完全退出并重新打开 DSH 再试（面板比服务端新）。'
+          }
+        }
+        if (payload.touch === true) {
+          const today = typeof goal.tracking?.lastTouch === 'string' ? goal.tracking.lastTouch : null
+          if (today === null) {
+            return '推进没存上：服务端还是旧版本。完全退出并重新打开 DSH 再试。'
+          }
+        }
+      }
+      return null
+    }
+
+    function CalendarPage() {      const [view, setView] = useState('day')
       const [cursor, setCursor] = useState(todayString())
       const [state, setState] = useState(null)
       const [error, setError] = useState('')
@@ -3883,6 +4438,15 @@ window.__ModuleLoader__.load({
       const [poolDraft, setPoolDraft] = useState('')
       const [copied, setCopied] = useState(false)
       const [drafting, setDrafting] = useState(false)
+      // The track board can ask the goals tab to open one notebook straight away;
+      // the request is consumed once so it does not re-open on every render.
+      const [pendingGoal, setPendingGoal] = useState(null)
+      // True when the Host the panel is talking to predates this bundle. The two
+      // halves are updated by different mechanisms (Host at startup, Client on
+      // reload), so this mismatch is a normal consequence of installing an update,
+      // not a bug — but it must be *said*, because the old Host silently ignores
+      // the new fields and every save would look successful.
+      const [hostStale, setHostStale] = useState(false)
       const seq = useRef(0)
 
       // The sidebar timer can ask the panel to reveal a block: switch to that
@@ -3923,6 +4487,10 @@ window.__ModuleLoader__.load({
           const payload = await api.state(range.from, range.to)
           if (ticket === seq.current && payload?.state) {
             setState(payload.state)
+            // A Host older than this bundle silently drops fields it does not
+            // know, which is how "开始跟踪了" used to be shown while nothing was
+            // saved. Say it once, at the top, instead of failing write by write.
+            setHostStale((payload.state.hostApi ?? 0) < NEEDED_HOST_API)
             setError('')
           }
         } catch (problem) {
@@ -3954,6 +4522,15 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const result = await api.act(action, payload)
+          // A write the Host does not understand comes back `ok` and changes
+          // nothing — the old server simply ignores fields it has never heard of.
+          // That is the worst failure shape there is: the panel confirms a save
+          // that did not happen. So anything that must land is verified.
+          const missing = unappliedWrite(action, payload, result)
+          if (missing !== null) {
+            setError(missing)
+            return { ok: false, error: missing }
+          }
           setError('')
           await refresh()
           if (typeof message === 'string') setNotice({ text: message, undo: undo ?? null })
@@ -4149,6 +4726,31 @@ window.__ModuleLoader__.load({
         state,
         cursor, selectedId, adding, learning, overKey, windows, busy,
         onReview: item => act('review_done', { review_id: item.id }, '复习完，下次间隔更长'),
+        // The two actions tracking exists for. Both are one click from the day,
+        // because a tracked project that needs three clicks to schedule will not
+        // get scheduled.
+        onTouch: goal => act('goal_update', { goal_id: goal.id, touch: true }, '记下了一次推进'),
+        onSchedule: async (goal, date, slotKey) => {
+          const [period, rawSlot] = String(slotKey).split(':')
+          const placed = await act('add', {
+            date,
+            period,
+            slot: Number(rawSlot),
+            title: `跟踪：${goal.title}`,
+            goal_id: goal.id,
+          }, '已排进今天的空块')
+          if (!placed.ok) return
+          const blockId = placed.result?.block?.id
+          setNotice(current => ({
+            text: current?.text ?? '已排进今天的空块',
+            ...(typeof blockId === 'string'
+              ? { go: { label: '去改这块', day: date, blockId } }
+              : {}),
+            undo: typeof blockId === 'string'
+              ? { action: 'delete', payload: { block_id: blockId }, message: '已撤回这个块' }
+              : null,
+          }))
+        },
         onSelect: block => {
           setLearning(null)
           setSelectedId(block === null ? null : block.id)
@@ -4214,13 +4816,18 @@ window.__ModuleLoader__.load({
         onDragStart, onDrop, onDragOver, onDragLeave,
       })
 
+      // Two views are "static": they show every goal at once rather than a slice of
+      // the calendar, so the date stepper would be a control that does nothing.
+      const staticView = view === 'goals' || view === 'track'
       const dateText = view === 'goals'
         ? `近 13 周 · 截至 ${state.today.slice(5)}`
-        : view === 'month'
-          ? `${parse(cursor).getFullYear()} 年 ${parse(cursor).getMonth() + 1} 月`
-          : view === 'week'
-            ? `${dayLabel(range.from)} – ${dayLabel(range.to)}`
-            : dayLabel(cursor)
+        : view === 'track'
+          ? `截至 ${state.today.slice(5)}`
+          : view === 'month'
+            ? `${parse(cursor).getFullYear()} 年 ${parse(cursor).getMonth() + 1} 月`
+            : view === 'week'
+              ? `${dayLabel(range.from)} – ${dayLabel(range.to)}`
+              : dayLabel(cursor)
 
       const main = view === 'day'
         ? h(React.Fragment, null,
@@ -4249,6 +4856,8 @@ window.__ModuleLoader__.load({
           : view === 'goals'
             ? h(GoalView, {
               state, busy, drafting,
+              openOnMount: pendingGoal,
+              onConsumed: () => setPendingGoal(null),
               onPickDay: day => {
                 setCursor(day)
                 setView('day')
@@ -4341,7 +4950,6 @@ window.__ModuleLoader__.load({
                   period: fields.period,
                   slot: fields.slot,
                   title: fields.title,
-                  kind: (goal.kind ?? 'practice') === 'work' ? 'deep' : 'learn',
                   goal_id: goal.id,
                 })
                 if (!placed.ok) {
@@ -4381,7 +4989,37 @@ window.__ModuleLoader__.load({
               },
               onCancel: () => setDrafting(false),
             })
-            : h(MonthView, { state, cursor, onPick: day => { setCursor(day); setView('day') } })
+            : view === 'track'
+              ? h(TrackView, {
+                state, busy,
+                onGoalUpdate: (payload, message) => act('goal_update', payload, message),
+                onOpenGoal: goalId => { setView('goals'); setDrafting(false); setPendingGoal(goalId) },
+                onTouch: goal => act('goal_update', { goal_id: goal.id, touch: true }, '记下了一次推进'),
+                // Placing from the board uses the same write as the day strip, so
+                // there is one implementation of "put this project on a day".
+                onSchedule: async (goal, date, slotKey) => {
+                  const [period, rawSlot] = String(slotKey).split(':')
+                  const placed = await act('add', {
+                    date,
+                    period,
+                    slot: Number(rawSlot),
+                    title: `跟踪：${goal.title}`,
+                    goal_id: goal.id,
+                  }, '已排进今天的空块')
+                  if (!placed.ok) return
+                  const blockId = placed.result?.block?.id
+                  setNotice(current => ({
+                    text: current?.text ?? '已排进今天的空块',
+                    ...(typeof blockId === 'string'
+                      ? { go: { label: '去改这块', day: date, blockId } }
+                      : {}),
+                    undo: typeof blockId === 'string'
+                      ? { action: 'delete', payload: { block_id: blockId }, message: '已撤回这个块' }
+                      : null,
+                  }))
+                },
+              })
+              : h(MonthView, { state, cursor, onPick: day => { setCursor(day); setView('day') } })
 
       return h(React.Fragment, null,
         h('style', null, CSS),
@@ -4389,12 +5027,13 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dcal-head' },
             h('div', { className: 'dcal-title' }, '日程'),
             h('div', { className: 'dcal-tabs' },
-              [['day', '日'], ['week', '周'], ['month', '月'], ['goals', '目标']].map(([id, label]) => h('button', {
-                key: id, type: 'button', className: 'dcal-tab', 'data-active': view === id,
-                onClick: () => setView(id),
-              }, label))),
+              [['day', '日'], ['week', '周'], ['month', '月'], ['goals', '目标'], ['track', '跟踪']]
+                .map(([id, label]) => h('button', {
+                  key: id, type: 'button', className: 'dcal-tab', 'data-active': view === id,
+                  onClick: () => setView(id),
+                }, label))),
             h('div', { className: 'dcal-nav' },
-              view === 'goals'
+              staticView
                 ? h('div', { className: 'dcal-date' }, dateText)
                 : h(React.Fragment, null,
                   h('button', {
@@ -4411,12 +5050,12 @@ window.__ModuleLoader__.load({
                       : view === 'week' ? shift(current, 7) : shift(current, 1)),
                   }, '›'))),
             h('div', { className: 'dcal-spacer' }),
-            view !== 'goals'
-              ? h('div', { className: 'dcal-date' }, todayText)
-              : null,
-            view !== 'goals'
-              ? h('button', { type: 'button', className: 'dcal-ghost', onClick: () => setCursor(todayString()) }, '今天')
-              : null,
+            staticView
+              ? null
+              : h('div', { className: 'dcal-date' }, todayText),
+            staticView
+              ? null
+              : h('button', { type: 'button', className: 'dcal-ghost', onClick: () => setCursor(todayString()) }, '今天'),
             h('button', {
               type: 'button', className: 'dcal-ghost', title: '待办、长期规划、固定锚点、AI 指令',
               onClick: () => {
@@ -4426,6 +5065,11 @@ window.__ModuleLoader__.load({
             }, '更多')),
           h('div', { className: 'dcal-body' },
             h('div', { className: 'dcal-main' },
+              hostStale
+                ? h('div', { className: 'dcal-error' },
+                  '服务端还是旧版本：面板比它新，所以跟踪这类新功能会显示"已保存"但其实没存上。'
+                  + '完全退出并重新打开 DSH 就好（不是刷新页面——服务端只在启动时加载）。')
+                : null,
               error.length > 0 ? h('div', { className: 'dcal-error' }, error) : null,
               notice !== null
                 ? h('div', { className: 'dcal-notice' },
